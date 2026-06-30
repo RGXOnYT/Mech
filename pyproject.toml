@@ -1,0 +1,12 @@
+[project]
+name = "mech"
+version = "0.1.0"
+description = "Mech \u2014 a clean, lightweight AI agent harness"
+requires-python = ">=3.9"
+dependencies = []  # stdlib only by design
+
+[project.scripts]
+mech-backend = "mech:__main__"
+
+[tool.mech]
+note = "The agent backend is pure stdlib. The GUI is an Electron front end in ./app."

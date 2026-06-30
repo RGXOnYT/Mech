@@ -1,0 +1,57 @@
+* { margin:0; padding:0; box-sizing:border-box; }
+html,body { height:100%; overflow:hidden; background:#000; font-family:system-ui,sans-serif; }
+#stage { position:relative; width:100vw; height:100vh; }
+canvas#stars { position:absolute; inset:0; z-index:1; }
+
+#intro {
+  position:absolute; inset:0; z-index:2;
+  display:flex; align-items:center; justify-content:center;
+  cursor:pointer; transition:filter .55s cubic-bezier(.6,0,.2,1), opacity .55s ease;
+}
+
+/* #introScale is the entrance-bloom layer (transform = scale only).
+   #introText is the pulse layer (its own transform). Two separate elements so
+   the bloom and the pulse never clobber each other's transform. */
+#introScale { display:flex; align-items:center; justify-content:center; transform-origin:center center; }
+#introText {
+  font-size:clamp(48px,11vw,170px); font-weight:800; letter-spacing:.04em;
+  user-select:none; text-align:center; will-change:transform,filter,color;
+  transform-origin:center center; backface-visibility:hidden;
+}
+
+/* gray entrance: bloom in at 1.5x and ease to normal over 4s (on the SCALER) */
+@keyframes introGrayBloom {
+  0%   { transform:scale(1.5); }
+  100% { transform:scale(1); }
+}
+#introScale.t2-scaledown {
+  animation:introGrayBloom 4s cubic-bezier(0.16,1,0.3,1) 1 forwards;
+}
+
+/* ===== GRAY-INTRO PULSE — a long, slow, unmistakable breathing swell =====
+   ~4.8s per breath with smooth in/out easing. Lives on #introText so it never
+   fights the entrance bloom (which lives on #introScale). Re-added by JS on a
+   loop; the loop period is longer than the swell so each breath fully rests. */
+@keyframes introGrayPulse {
+  0%   { transform:scale(1);    filter:brightness(1);    text-shadow:0 0 28px rgba(170,174,182,.45); }
+  50%  { transform:scale(1.13); filter:brightness(1.65); text-shadow:0 0 60px rgba(210,214,222,.95); }
+  100% { transform:scale(1);    filter:brightness(1);    text-shadow:0 0 28px rgba(170,174,182,.45); }
+}
+#introText.gray-pulse {
+  animation:introGrayPulse 4800ms cubic-bezier(.45,0,.35,1) 1 both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #introScale.t2-scaledown { animation:none; transform:scale(1); }
+  #introText.gray-pulse    { animation:none; }
+}
+
+/* intro1 — blue atmosphere */
+.t1 #stage { background:radial-gradient(circle at 50% 40%, #06122e 0%, #01040d 70%, #000 100%); }
+/* intro2 — gray atmosphere */
+.t2 #stage { background:radial-gradient(circle at 50% 45%, #1a1c1f 0%, #0a0b0c 70%, #000 100%); }
+
+#blackout {
+  position:absolute; inset:0; z-index:5; background:#000; opacity:0; pointer-events:none;
+  transition:opacity .55s cubic-bezier(.6,0,.2,1);
+}

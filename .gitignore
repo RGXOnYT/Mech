@@ -1,0 +1,29 @@
+# Dependencies
+app/node_modules/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Runtime data (machine-specific)
+.keys
+.project_root
+config.json
+
+# Build output
+dist/
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Dev
+run-dev.bat
+run.bat
+build.bat

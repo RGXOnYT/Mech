@@ -1,0 +1,50 @@
+{
+  "name": "mech",
+  "version": "0.1.0",
+  "description": "Mech — a clean, lightweight AI agent harness",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --inspect"
+  },
+  "author": "Mech",
+  "license": "MIT",
+  "build": {
+    "appId": "com.mech.app",
+    "productName": "Mech",
+    "asar": true,
+    "directories": {
+      "output": "../dist"
+    },
+    "files": [
+      "**/*",
+      "!**/node_modules/.cache/**"
+    ],
+    "extraResources": [
+      {
+        "from": "../backend",
+        "to": "backend"
+      },
+      {
+        "from": "../Assets",
+        "to": "Assets"
+      }
+    ],
+    "win": {
+      "target": "portable",
+      "icon": "../Assets/mech.png"
+    },
+    "mac": {
+      "target": "dir",
+      "icon": "../Assets/mech.png"
+    },
+    "linux": {
+      "target": "AppImage",
+      "icon": "../Assets/mech.png"
+    }
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.0.0"
+  }
+}

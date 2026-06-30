@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mech</title>
+<link rel="stylesheet" href="main.css">
+</head>
+<body>
+  <canvas id="stars"></canvas>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brandwrap">
+        <span class="brand">MECH</span>
+        <span class="tag">LIGHTWEIGHT AGENT HARNESS</span>
+      </div>
+
+      <!-- project root chip: shows where the AI's tools execute. Click label to copy,
+           click the pencil to change. -->
+      <div class="project-chip-wrap">
+        <button class="project-chip" id="projectChip" title="Click to copy" aria-label="Project root">
+          <span class="pc-icon" aria-hidden="true">📁</span>
+          <span class="pc-label" id="projectChipLabel">project…</span>
+          <span class="pc-copy" id="projectChipCopy" aria-hidden="true">copy</span>
+        </button>
+        <button class="project-chip-edit" id="projectChipEdit" title="Change project root" aria-label="Change project root">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path></svg>
+        </button>
+      </div>
+
+      <!-- chat / agent mode toggle (top center) -->
+      <div class="mode-toggle" id="modeToggle" role="tablist" aria-label="Mode">
+        <button id="modeChat" role="tab" aria-selected="false" title="Chat mode — tools disabled">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>Chat
+        </button>
+        <button id="modeAgent" role="tab" aria-selected="true" title="Agent mode — tools enabled">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M5 8l2.5 2.5M19 8l-2.5 2.5"></path><rect x="5" y="10" width="14" height="10" rx="3"></rect><circle cx="9" cy="15" r="1.2"></circle><circle cx="15" cy="15" r="1.2"></circle></svg>Agent
+        </button>
+      </div>
+
+      <div class="controls">
+        <!-- reasoning effort slider (Low / Medium / High / Hypercode) -->
+        <div class="effort-wrap" id="effWrap" title="Reasoning effort">
+          <div class="effort-top">
+            <span class="effort-name" id="effName">Medium</span>
+            <input type="range" min="0" max="30" step="1" value="15" id="effRange" aria-label="Reasoning effort">
+          </div>
+          <div class="effort-desc" id="effDesc">Balanced — reasons before acting.</div>
+        </div>
+
+        <!-- continuous mode toggle -->
+        <button class="ctrl-btn icon-btn" id="contBtn" title="Continuous mode — auto-continue until done" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"></path><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><path d="M7 23l-4-4 4-4"></path><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
+        </button>
+
+        <!-- bell on response complete -->
+        <button class="ctrl-btn icon-btn bell-btn" id="bellBtn" title="Bell when a response finishes" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.7 21a2 2 0 0 1-3.4 0"></path></svg>
+        </button>
+
+        <!-- model selection -->
+        <div class="model-picker" id="modelPicker">
+          <button class="ctrl-btn model-btn" id="modelBtn" title="Select model" aria-haspopup="listbox" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M9 9h6v6H9z"></path><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3"></path></svg>
+            <span class="model-label" id="modelLabel">model</span>
+            <svg class="caret" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+          </button>
+          <div class="model-menu" id="modelMenu" role="listbox" aria-label="Available models"></div>
+        </div>
+
+        <!-- settings -->
+        <button class="ctrl-btn mute-btn" id="settingsBtn" title="Settings" style="width:34px;padding:0;justify-content:center;">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        </button>
+
+        <!-- mute toggle -->
+        <button class="ctrl-btn mute-btn" id="muteBtn" title="Mute audio" aria-pressed="false">
+          <svg class="ic-unmuted" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"></path><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M19 5a9 9 0 0 1 0 14"></path></svg>
+          <svg class="ic-muted" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"></path><path d="M22 9l-6 6M16 9l6 6"></path></svg>
+        </button>
+
+      </div>
+    </header>
+
+    <main class="chat" id="chat"></main>
+
+    <div class="attach-row" id="attachRow"></div>
+
+    <footer class="inputbar">
+      <input type="file" id="fileInput" multiple accept="image/*,.txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.css,.c,.cpp,.java,.go,.rs,.sh,.yml,.yaml,.xml,.lua" style="display:none">
+      <button class="ctrl-btn icon-btn emoji-upload" id="emojiUploadBtn" title="Attach files or images" aria-label="Attach files">
+        <span class="emoji-glyph" aria-hidden="true">📎</span>
+      </button>
+      <input id="box" placeholder="Message Mech…" autocomplete="off">
+      <button id="send" data-mode="send" title="Send" aria-label="Send">
+        <svg class="ic-send" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"></path><path d="M22 2L15 22 11 13 2 9 22 2z"></path></svg>
+        <svg class="ic-stop" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>
+        <span class="lbl" id="sendLbl">Send</span>
+      </button>
+    </footer>
+  </div>
+
+  <!-- settings modal -->
+  <div class="settings-overlay" id="settingsOverlay" style="display:none;">
+    <div class="settingsBox" id="settingsBox">
+      <aside class="side">
+        <div class="side-title">SETTINGS</div>
+        <div class="nav active" data-pane="api">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3"></path></svg>API Key
+        </div>
+        <div class="nav" data-pane="proxy">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"></path></svg>Proxy
+        </div>
+      </aside>
+      <section class="panel">
+        <div class="pane show" id="pane-api">
+          <div class="keys-card">
+            <div class="panel-head"><div><div class="panel-title">API Keys</div><div class="panel-sub">Stored locally &middot; masked &middot; proxy needs no key</div></div></div>
+            <div class="field-label">Add Key</div>
+            <div class="key-row"><select class="provider-select" id="addProvider"></select><input type="password" class="key-input" id="addKeyInput" placeholder="paste API key" autocomplete="off" spellcheck="false"><button class="save" id="addKeySave">Add</button></div>
+            <div class="saved-keys" id="savedKeys"></div>
+            <div class="settings-msg" id="keyMsg"></div>
+          </div>
+        </div>
+        <div class="pane" id="pane-proxy">
+          <div class="panel-head"><div><div class="panel-title">Proxy</div><div class="panel-sub">OpenAI-compatible endpoint</div></div></div>
+          <div class="field-label">Proxy Link</div>
+          <div class="field"><input type="text" id="proxyUrlInput" value="" placeholder="http://127.0.0.1:8000"><button class="save" id="proxyUrlSave">Save</button></div>
+          <div class="proxy-status" id="proxyStatus"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- change-project modal (opened from the pencil next to the project chip) -->
+  <div class="settings-overlay" id="projectOverlay" style="display:none;">
+    <div class="settingsBox" id="projectBox">
+      <section class="panel" style="width:100%;border:none;padding:28px 30px;">
+        <div class="panel-head" style="margin-bottom:14px;">
+          <div>
+            <div class="panel-title">Change project root</div>
+            <div class="panel-sub">Where the AI's file &amp; shell tools execute. Sticks across restarts.</div>
+          </div>
+          <button class="rescan" id="projectCancel" title="Close" aria-label="Close">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+          </button>
+        </div>
+
+        <div class="field-label">Current</div>
+        <div class="key-row" style="margin-bottom:18px;">
+          <span class="keytxt" id="projectCurrent" style="flex:1;color:#cdd8ee;">—</span>
+        </div>
+
+        <div class="field-label">New path</div>
+        <div class="key-row">
+          <input type="text" class="key-input" id="projectPathInput" placeholder="C:\Users\you\projects\my-app" autocomplete="off" spellcheck="false">
+          <button class="save" id="projectBrowse" title="Browse for a folder">Browse…</button>
+          <button class="save" id="projectSave">Save</button>
+        </div>
+
+        <div class="settings-msg" id="projectMsg"></div>
+      </section>
+    </div>
+  </div>
+
+  <audio id="track" preload="auto"></audio>
+  <script src="main.js"></script>
+</body>
+</html>

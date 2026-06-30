@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mech</title>
+<link rel="stylesheet" href="intro.css">
+</head>
+<body class="t1">
+  <div id="stage">
+    <canvas id="stars"></canvas>
+    <div id="intro">
+      <!-- #introScale owns the entrance bloom (scale). #introText owns the pulse
+           (scale + brightness). Separating them onto two elements means the two
+           animations can never fight over the transform — the pulse always shows. -->
+      <div id="introScale"><div id="introText">MECH</div></div>
+    </div>
+    <div id="blackout"></div>
+  </div>
+
+  <!-- both tracks preloaded; one is picked 50/50 at launch. Files live in Assets/. -->
+  <audio id="a1" src="../../Assets/intro1.mp3" preload="auto"></audio>
+  <audio id="a2" src="../../Assets/intro2.mp3" preload="auto"></audio>
+
+  <script src="intro.js"></script>
+</body>
+</html>
