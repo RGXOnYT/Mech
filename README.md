@@ -1,5 +1,8 @@
 # Mech
 
+Credits of the songs to: @Li2ium.Lith2ium And @aakairoo
+
+
 A clean, lightweight AI agent harness. Hybrid build: an **Electron** front end
 (starfall intro + chat UI) over a **pure-stdlib Python** agent backend.
 
