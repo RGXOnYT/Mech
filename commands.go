@@ -451,6 +451,9 @@ func (a *App) runSlash(sessionID, line string) []Command {
 	case "/status":
 		return a.cmdStatus(sessionID)
 
+	case "/speedtest":
+		return a.cmdSpeedTest(sessionID)
+
 	case "/pin":
 		return a.cmdPin(sessionID, args)
 
@@ -666,6 +669,7 @@ var slashCommands = []slashCommand{
 	{"resume", "open a saved conversation"},
 	{"rename", "rename this session"},
 	{"status", "a compact overview"},
+	{"speedtest", "Ookla but tok/s — measure this model's speed"},
 	{"keybinds", "the keyboard shortcuts"},
 	{"new", "open another session"},
 	{"workspace", "point the sandbox at another folder"},

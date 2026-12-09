@@ -164,6 +164,7 @@
             <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
           </button>
           <button class="icon-btn" id="btnHelp" type="button" title="Keyboard shortcuts (F1)" aria-label="Help">?</button>
+          <button class="icon-btn" id="btnSpeed" type="button" title="Speed test — model tok/s, Ookla style (/speedtest)" aria-label="Speed test">⚡</button>
           <button class="icon-btn" id="btnSettings" type="button" title="Settings — look, sound, compression, skills" aria-label="Settings">
             <svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg>
           </button>
@@ -605,6 +606,34 @@
     <output id="volValue">30%</output>
   </div>
   <button class="btn btn--small" id="volMute" type="button">Mute</button>
+</div>
+
+<div class="overlay" id="ovSpeed" role="dialog" aria-modal="true" aria-label="Speed test">
+  <div class="panel panel--speed">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-cpu"/></svg>
+      <h2>Speed test</h2>
+      <span class="panel__hint">Ookla, but tok/s</span>
+      <button class="icon-btn" data-close type="button" aria-label="Close speed test"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body speed-body">
+      <svg class="speed-gauge" viewBox="0 0 200 118" aria-hidden="true">
+        <path class="speed-arc-bg" d="M20 104 A80 80 0 0 1 180 104"/>
+        <path class="speed-arc" id="speedArc" d="M20 104 A80 80 0 0 1 180 104"/>
+        <line class="speed-needle" id="speedNeedle" x1="100" y1="104" x2="100" y2="44"/>
+        <circle class="speed-hub" cx="100" cy="104" r="5"/>
+      </svg>
+      <div class="speed-big"><span id="speedBig">—</span><span class="speed-unit">tok/s</span></div>
+      <div class="speed-sub" id="speedLabel">press GO · measures the model in the composer</div>
+      <div class="speed-stats">
+        <div><span class="speed-k">PING · TTFT</span><b id="speedPing">—</b></div>
+        <div><span class="speed-k">DOWNLOAD · OUT</span><b id="speedDown">—</b></div>
+        <div><span class="speed-k">UPLOAD · IN</span><b id="speedUp">—</b></div>
+      </div>
+      <button class="btn btn--approve speed-go" id="speedGo" type="button">GO</button>
+      <p class="panel__note">Ookla numbers, model edition: ping is time-to-first-token, download is generation tok/s, upload is prefill tok/s.</p>
+    </div>
+  </div>
 </div>
 
 <!-- ── narrow inspector drawer ──────────────────────────────────── -->

@@ -280,6 +280,7 @@
     model:     function () { openOverlay('picker'); },
     connect:   function () { openOverlay('picker'); },
     workspace: function () { openOverlay('workspace'); },
+    speedtest: function () { openOverlay('speed'); },
     quit:      function () { act('quit'); }
   };
 
@@ -865,6 +866,32 @@
     $('#rateBox').setAttribute('aria-label', tip);
   }
 
+  /* Ookla, but tok/s: the gauge is fed by S.speed, which the Go side updates
+     on every streamed delta of a /speedtest run. */
+  function renderSpeed() {
+    if (overlay !== 'speed' || !S) return;
+    var r = S.speed;
+    var v = r ? (r.tokPerSec || 0) : 0;
+    var max = Math.max(100, Math.ceil(v / 50) * 50);
+    var frac = Math.min(1, v / max);
+    var arc = $('#speedArc'), needle = $('#speedNeedle');
+    if (arc) arc.style.strokeDashoffset = String(251.3 * (1 - frac));
+    if (needle) needle.setAttribute('transform', 'rotate(' + (-90 + 180 * frac) + ' 100 104)');
+    setText('#speedBig', r && (r.running || r.tokPerSec) ? String(v) : '—');
+    setText('#speedPing', r && r.ttftMs ? r.ttftMs + ' ms' : '—');
+    setText('#speedDown', r && r.tokPerSec ? r.tokPerSec + ' tok/s' : '—');
+    setText('#speedUp', r && r.uploadTokPerSec ? r.uploadTokPerSec + ' tok/s' : '—');
+    if (r && r.label) {
+      setText('#speedLabel', r.label + (r.simulated ? ' · SIMULATED' : '') +
+        (r.outTokens ? ' · ' + r.outTokens + ' tokens out' : ''));
+    }
+    var go = $('#speedGo');
+    if (go) {
+      go.disabled = !!(r && r.running);
+      go.textContent = r && r.running ? 'TESTING…' : (r && r.done ? 'AGAIN' : 'GO');
+    }
+  }
+
   function renderTabs() {
     var s = S.sessions || [];
     setHTML($('#tabs'), s.map(function (x, i) {
@@ -1246,7 +1273,7 @@
     picker: '#ovPicker', palette: '#ovPalette', help: '#ovHelp', search: '#ovSearch',
     key: '#ovKey', workspace: '#ovWorkspace', policy: '#ovPolicy', question: '#ovQuestion',
     rename: '#ovRename', confirm: '#ovConfirm', settings: '#ovSettings', skills: '#ovSkills',
-    setup: '#ovSetup', sessions: '#ovSessions'
+    setup: '#ovSetup', sessions: '#ovSessions', speed: '#ovSpeed'
   };
 
   function openOverlay(name) {
@@ -1320,6 +1347,7 @@
     if (overlay === 'skills') renderSkills();
     if (overlay === 'setup') renderSetup();
     if (overlay === 'sessions') renderSessions();
+    if (overlay === 'speed') renderSpeed();
     if (overlay === 'confirm') {
       var clearing = confirm && confirm.type === 'clear';
       setText('#confirmTitle', clearing ? 'Clear the sandbox' : 'Close session');
@@ -2357,6 +2385,10 @@
     });
     $('#btnSearch').addEventListener('click', function () { openOverlay('search'); });
     $('#btnHelp').addEventListener('click', function () { openOverlay('help'); });
+    $('#btnSpeed').addEventListener('click', function () { openOverlay('speed'); });
+    /* GO goes straight to the Go slash handler (act, not runCommand) so the
+       gauge stays open and watches S.speed fill in. */
+    $('#speedGo').addEventListener('click', function () { act('slash', '/speedtest'); });
     $('#btnWorkspace').addEventListener('click', function () { openOverlay('workspace'); });
     $('#btnSettings').addEventListener('click', function () { openOverlay('settings'); });
     $('#composerMode').addEventListener('click', function () { openOverlay('skills'); });

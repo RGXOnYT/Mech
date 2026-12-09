@@ -176,6 +176,9 @@ type Snapshot struct {
 	ModelsLoading  bool     `json:"modelsLoading"`
 	// NeedsKey names the provider whose key the app is waiting for.
 	NeedsKey string `json:"needsKey"`
+	// Speed is the live/last speed-test reading (speedtest.go), nil until
+	// the first test runs.
+	Speed *SpeedResult `json:"speed,omitempty"`
 }
 
 // containsInt reports whether a list holds a number.
@@ -279,6 +282,10 @@ func (a *App) Snapshot() Snapshot {
 		ProviderReady:  a.providerReady(),
 	}
 	snap.SandboxIsDefault = samePath(a.workspaceRoot(), snap.DefaultSandbox)
+	if a.speed != nil {
+		v := *a.speed
+		snap.Speed = &v
+	}
 	for _, t := range AllowedTools {
 		snap.ApprovalTools = append(snap.ApprovalTools, SnapToolPolicy{
 			Tool:    t,

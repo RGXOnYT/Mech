@@ -102,6 +102,10 @@ type App struct {
 	// confirmation is per tab: arming one tab's close must never confirm a
 	// close of another.
 	closeArmedID string
+
+	// bench/speed are the live and last speed-test readings (speedtest.go).
+	bench benchState
+	speed *SpeedResult
 }
 
 // NewApp builds the app against a runtime, already focused on the composer.
@@ -702,6 +706,7 @@ func (a *App) ApplyEvent(e Event) []Command {
 	if s == nil {
 		return nil
 	}
+	a.benchEvent(e)
 	switch e.Kind {
 	case EvRunStarted:
 		s.ActiveTask = e.TaskID

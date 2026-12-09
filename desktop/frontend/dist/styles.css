@@ -2849,3 +2849,21 @@ html[data-theme="light"] .copy-btn { background: rgba(255, 255, 255, .92); }
   white-space: nowrap;
 }
 
+/* ── speed test: Ookla, but tok/s ─────────────────────────────────── */
+.panel--speed { max-width: 520px; }
+.speed-gauge { width: min(320px, 82%); display: block; margin: 6px auto 0; }
+.speed-arc-bg { fill: none; stroke: var(--accent-edge); stroke-width: 10; stroke-linecap: round; }
+.speed-arc { fill: none; stroke: var(--accent); stroke-width: 10; stroke-linecap: round;
+  stroke-dasharray: 251.3; stroke-dashoffset: 251.3; transition: stroke-dashoffset .25s linear; }
+.speed-needle { stroke: var(--accent-hi); stroke-width: 3; stroke-linecap: round; }
+.speed-hub { fill: var(--accent); }
+.speed-big { font-family: var(--mono); font-size: 46px; line-height: 1.1; text-align: center;
+  color: var(--accent-hi); margin-top: -34px; }
+.speed-unit { font-size: var(--fs-4); color: var(--fog); margin-left: 8px; }
+.speed-sub { text-align: center; color: var(--fog); font-family: var(--mono); font-size: var(--fs-4); }
+.speed-stats { display: flex; gap: 28px; justify-content: center; margin: 18px 0 6px; text-align: center; }
+.speed-k { display: block; font-size: 10px; letter-spacing: .12em; color: var(--fog); margin-bottom: 4px; }
+.speed-stats b { font-family: var(--mono); font-size: 17px; color: var(--accent-hi); }
+.speed-go { display: block; margin: 12px auto 2px; padding: 10px 46px; border-radius: 999px; font-weight: 700; }
+.speed-go:disabled { opacity: .55; cursor: default; }
+
