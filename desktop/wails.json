@@ -1,0 +1,8 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "mech",
+  "outputfilename": "mech",
+  "frontend:install": "cmd /c echo skip-install",
+  "frontend:build": "cmd /c echo skip-build",
+  "frontend:dev:serverUrl": "auto"
+}

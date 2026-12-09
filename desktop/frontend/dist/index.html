@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MechGo</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ── Deep field ──────────────────────────────────────────────────────── -->
+<canvas id="sky" aria-hidden="true"></canvas>
+<div class="scrim" id="scrim" aria-hidden="true"></div>
+
+<!-- ── Icon family: 16px grid, 1.4 stroke, currentColor ─────────────────── -->
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.8 4.4h4.1l1.5 1.8h6.8v6.9a1 1 0 01-1 1H2.8a1 1 0 01-1-1z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7.1" width="9" height="6.2" rx="1.3" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.7 7.1V5.3a2.3 2.3 0 014.6 0v1.8" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 3.8L10.2 8 6 12.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 16 16"><path d="M3.4 8.5l2.9 2.9 6.3-6.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2.3l6.4 11.1H1.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 6.6v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.5" r=".8" fill="currentColor"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.6v8.8M3.6 8h8.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 16 16"><path d="M10.8 4.9l-4.6 4.6a1.9 1.9 0 002.7 2.7l4.6-4.6a3.4 3.4 0 00-4.8-4.8L3.4 8.1a4.7 4.7 0 006.6 6.6l3.7-3.7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2.6h5l3 3v7.8H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 2.6v3.2h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+  <symbol id="i-send" viewBox="0 0 16 16"><path d="M2.8 8h9.6M8.6 4.2L12.6 8l-4 3.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7.1" cy="7.1" r="4.1" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.2 10.2L13.8 13.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-rail" viewBox="0 0 16 16"><rect x="1.9" y="2.9" width="12.2" height="10.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6.2 2.9v10.2" stroke="currentColor" stroke-width="1.2"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 16 16"><path d="M10.3 2.7a3.3 3.3 0 00-2.9 5L2.9 12.2a1.4 1.4 0 101.9 1.9L9.3 9.6a3.3 3.3 0 005-2.9l-2 2-1.9-.5-.5-1.9z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 16 16"><rect x="4.3" y="4.3" width="7.4" height="7.4" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6.4 1.7v2.4M9.6 1.7v2.4M6.4 12v2.3M9.6 12v2.3M1.7 6.4h2.4M1.7 9.6h2.4M12 6.4h2.3M12 9.6h2.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 16 16"><rect x="1.9" y="2.9" width="12.2" height="10.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.7 6.3L6.7 8.1l-2 1.8M8.4 10.1h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M2.7 8h10.4M9.5 4.5L13 8l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-dot" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3.1" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+  <symbol id="i-spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.3" opacity=".28"/><path d="M8 2.4a5.6 5.6 0 015.6 5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 1.8l5.2 2v4c0 3.1-2.2 5.3-5.2 6.4-3-1.1-5.2-3.3-5.2-6.4v-4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.9 7.8l1.5 1.5 2.9-3.1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+  <symbol id="i-lamp-x" viewBox="0 0 12 12"><path d="M3.7 3.7l4.6 4.6M8.3 3.7l-4.6 4.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-lamp-min" viewBox="0 0 12 12"><path d="M3.3 6h5.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-lamp-max" viewBox="0 0 12 12"><path d="M6 3.3v5.4M3.3 6h5.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+</svg>
+
+<!-- ══ The window ══════════════════════════════════════════════════════ -->
+<div class="app" id="shell">
+
+  <!-- Animated lattice/hologram field. Sits behind every surface; it never
+       takes a click and it is drawn once under prefers-reduced-motion. -->
+  <canvas id="field" aria-hidden="true"></canvas>
+
+  <header class="titlebar" id="titlebar">
+    <div class="titlebar__left">
+      <div class="lights">
+        <button type="button" class="light light--close" id="winClose" title="Close" aria-label="Close window">
+          <svg class="light__g" aria-hidden="true"><use href="#i-lamp-x"/></svg>
+        </button>
+        <button type="button" class="light light--min" id="winMin" title="Minimise" aria-label="Minimise window">
+          <svg class="light__g" aria-hidden="true"><use href="#i-lamp-min"/></svg>
+        </button>
+        <button type="button" class="light light--max" id="winMax" title="Zoom" aria-label="Maximise window">
+          <svg class="light__g" aria-hidden="true"><use href="#i-lamp-max"/></svg>
+        </button>
+      </div>
+      <span class="mark">MECH</span>
+      <span class="run-dot" id="runDot" title="A run finished while the window was unfocused" hidden></span>
+      <button class="path" id="pathBtn" type="button" title="The tool sandbox. Click to change the workspace folder.">
+        <svg class="ic ic--sm" aria-hidden="true"><use href="#i-folder"/></svg>
+        <span class="path__text" id="pathText">—</span>
+        <svg class="ic ic--sm path__lock" aria-hidden="true"><use href="#i-lock"/></svg>
+      </button>
+    </div>
+
+    <div class="titlebar__center">
+      <div class="seg" id="modeSeg" role="radiogroup" aria-label="Session mode">
+        <button type="button" data-mode="plan" role="radio" aria-checked="false">PLAN</button>
+        <button type="button" data-mode="build" role="radio" aria-checked="true">BUILD</button>
+        <button type="button" data-mode="ask" role="radio" aria-checked="false">ASK</button>
+        <button type="button" data-mode="review" role="radio" aria-checked="false">REVIEW</button>
+        <button type="button" data-mode="research" role="radio" aria-checked="false">RESEARCH</button>
+      </div>
+    </div>
+
+    <div class="titlebar__right">
+      <div class="gauge" id="rateBox" title="Provider rate limit">
+        <span class="ro__k">RATE</span>
+        <span class="gauge__stack">
+          <span class="gauge__row" id="rateRow">
+            <span class="gauge__u" id="rateUnit">req</span>
+            <span class="gauge__bar"><b id="rateBar"></b></span>
+            <span class="gauge__v" id="rateNum">—</span>
+          </span>
+          <span class="gauge__note" id="rateReset"></span>
+        </span>
+      </div>
+
+      <div class="ro ro--model">
+        <span class="ro__k">MODEL</span>
+        <button class="ro__v ro__btn" id="modelValue" type="button" title="Model and effort (Ctrl+K)">—</button>
+      </div>
+
+      <div class="ro ro--effort">
+        <span class="ro__k">EFFORT</span>
+        <button class="ro__v ro__btn" id="effortValue" type="button" title="Change reasoning effort">—</button>
+      </div>
+
+      <button class="live" id="livePill" type="button" title="Runtime: live provider, or mock fixtures">
+        <i class="live__dot" aria-hidden="true"></i><span id="liveText">MOCK</span>
+      </button>
+
+      <button class="icon-btn drawer-only" id="drawerToggle" type="button" title="Inspector" aria-label="Open inspector">
+        <svg class="ic" aria-hidden="true"><use href="#i-rail"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="work">
+
+    <!-- ── Sidebar ───────────────────────────────────────────────────── -->
+    <aside class="side" id="sidebar">
+      <section class="side__sec">
+        <div class="side__h">
+          <span>SESSIONS</span>
+          <button class="mini" id="tabAdd" type="button" title="New session (Ctrl+T)" aria-label="New session">
+            <svg class="ic ic--sm" aria-hidden="true"><use href="#i-plus"/></svg>
+          </button>
+        </div>
+        <div class="sessions" id="tabs" role="tablist" aria-label="Sessions"></div>
+      </section>
+
+      <section class="side__sec">
+        <div class="side__h"><span>RUN</span><span class="side__count" id="runState">Idle</span></div>
+        <dl class="kv">
+          <dt>provider</dt><dd id="iProvider">—</dd>
+          <dt>model</dt><dd class="kv__mono" id="iModel">—</dd>
+          <dt>effort</dt><dd><span class="meter" id="iEffort"><i></i><i></i><i></i></span><span id="iEffortText">—</span></dd>
+          <dt>skill</dt><dd id="iSkill">—</dd>
+          <dt>tokens</dt><dd><span class="track"><i id="iTokenBar"></i></span><span class="kv__num" id="iTokenText">—</span></dd>
+          <dt>context</dt><dd><span class="track track--ctx"><i id="iCtxBar"></i></span><span class="kv__num" id="iCtxText">—</span></dd>
+          <dt>goal</dt><dd class="kv__muted" id="iGoal">—</dd>
+          <dt>task</dt><dd class="kv__mono" id="iTask">—</dd>
+          <dt>approvals</dt><dd><button class="kv-link" id="policyBtn" type="button" title="Approvals: how much the app asks before a tool runs">—</button></dd>
+        </dl>
+      </section>
+
+      <section class="side__sec">
+        <div class="side__h"><span>TASKS</span><span class="side__count" id="todoCount"></span></div>
+        <ul class="todo-list" id="todoList"></ul>
+      </section>
+
+      <section class="side__sec">
+        <div class="side__h"><span>TOOLS</span><span class="side__count" id="toolCount">0</span></div>
+        <ul class="toollog" id="toolLog"></ul>
+      </section>
+
+      <section class="side__sec side__sec--last">
+        <div class="side__h"><span>SANDBOX</span></div>
+        <p class="sandbox" id="iSandbox">—</p>
+        <p class="side__note">Reads and writes resolve under this root only. Absolute, UNC, <code>..</code> and device paths are refused before joining.</p>
+        <div class="utilrow">
+          <button class="icon-btn music" id="btnMusic" type="button" title="Background music — click to mute, right-click for volume (Ctrl+M)" aria-label="Background music" aria-pressed="true">
+            <span class="mglyph" aria-hidden="true">♪</span>
+          </button>
+          <button class="icon-btn" id="btnSearch" type="button" title="Search transcript (Ctrl+F)" aria-label="Search transcript">
+            <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+          </button>
+          <button class="icon-btn" id="btnHelp" type="button" title="Keyboard shortcuts (F1)" aria-label="Help">?</button>
+          <button class="icon-btn" id="btnSettings" type="button" title="Settings — look, sound, compression, skills" aria-label="Settings">
+            <svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg>
+          </button>
+          <button class="icon-btn" id="btnWorkspace" type="button" title="Change the workspace folder" aria-label="Change the workspace folder">
+            <svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>
+          </button>
+        </div>
+      </section>
+    </aside>
+
+    <!-- ── Conversation ──────────────────────────────────────────────── -->
+    <main class="main">
+      <div class="threadwrap" id="transcriptWrap">
+        <div class="thread" id="transcript" role="log" aria-live="polite" aria-label="Transcript"></div>
+      </div>
+      <button type="button" class="jump-latest" id="jumpLatest" hidden>New output ↓</button>
+
+      <section class="question-band" id="questionBand" hidden>
+        <div class="qb-head">
+          <span class="qb-flag" aria-hidden="true">✱</span>
+          <span id="questionBanner">The agent is asking you something</span>
+          <button class="btn btn--small" id="questionOpen" type="button">Answer</button>
+        </div>
+        <div class="qb-body" id="questionBody"></div>
+      </section>
+
+      <section class="approval" id="approval" hidden aria-live="assertive">
+        <div class="approval__head">
+          <span class="approval__flag">
+            <svg class="ic ic--sm" aria-hidden="true"><use href="#i-warn"/></svg>
+            <span>APPROVAL REQUIRED</span>
+          </span>
+          <span class="approval__what">
+            <span class="approval__tool" id="apTool">tool</span>
+            <svg class="ic ic--sm approval__arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+            <span class="approval__target" id="apTarget"></span>
+          </span>
+          <span class="approval__meta" id="apMeta"></span>
+        </div>
+        <div class="diff" id="diff" tabindex="0" aria-label="Proposed change"></div>
+        <div class="approval__foot">
+          <p class="approval__note" id="apHint">Nothing runs until you allow it.</p>
+          <div class="btnrow">
+            <button class="btn btn--deny" id="btnDeny" type="button">
+              <svg class="ic ic--sm" aria-hidden="true"><use href="#i-x"/></svg>Deny<kbd>Ctrl+N</kbd>
+            </button>
+            <button class="btn btn--approve" id="btnApprove" type="button">
+              <svg class="ic ic--sm" aria-hidden="true"><use href="#i-ok"/></svg>Approve<kbd>Ctrl+Y</kbd>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div class="attach-tray" id="attachTray" hidden aria-live="polite"></div>
+      <form class="composer" id="composer" autocomplete="off" onsubmit="return false">
+        <button type="button" class="composer__mode" id="composerMode" title="Cycle the mode">BUILD</button>
+        <button type="button" class="composer__attach" id="attachBtn" title="Attach files (Ctrl+Shift+A)" aria-label="Attach files">
+          <svg class="ic" aria-hidden="true"><use href="#i-clip"/></svg>
+        </button>
+        <input type="file" id="attachInput" multiple hidden>
+        <textarea id="input" rows="1" spellcheck="false" placeholder="Message Mech…" aria-label="Prompt"></textarea>
+        <span class="composer__count" id="count">0</span>
+        <button type="button" class="send" id="send" title="Send (Enter)">
+          <span id="sendLabel">Send</span>
+          <svg class="ic" aria-hidden="true"><use href="#i-send"/></svg>
+        </button>
+      </form>
+    </main>
+  </div>
+
+  <footer class="statusbar" id="statusBar">
+    <span class="hints" id="hints"></span>
+    <span class="statusbar__right" id="statusRight"></span>
+  </footer>
+
+</div>
+
+<!-- the tab menu: right-click a session to rename or delete it -->
+<div class="tabmenu" id="tabMenu" role="menu" hidden></div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- ══ Overlays ═══════════════════════════════════════════════════════ -->
+
+<div class="overlay" id="ovPicker" role="dialog" aria-modal="true" aria-label="Model and effort">
+  <div class="panel panel--picker">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-cpu"/></svg>
+      <h2>Model &amp; effort</h2>
+      <span class="panel__hint">↑↓ move · Enter apply · Esc close</span>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body picker" id="pickerBody"></div>
+    <footer class="panel__foot picker__foot">
+      <span class="mono-dim" id="pickerFoot"></span>
+      <button class="btn btn--approve" id="pickerApply" type="button">Apply</button>
+    </footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovPalette" role="dialog" aria-modal="true" aria-label="Slash commands">
+  <div class="panel">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-terminal"/></svg>
+      <h2>Commands</h2>
+      <span class="panel__hint">Enter run · Esc close</span>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body">
+      <div class="field"><span class="field__cursor" aria-hidden="true"></span><input id="paletteInput" placeholder="filter commands…" aria-label="Filter commands"></div>
+      <div id="paletteBody"></div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="ovHelp" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+  <div class="panel">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-terminal"/></svg>
+      <h2>Keyboard</h2>
+      <span class="panel__hint">Esc closes</span>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body" id="helpBody"></div>
+  </div>
+</div>
+
+<div class="overlay" id="ovSearch" role="dialog" aria-modal="true" aria-label="Search transcript">
+  <div class="panel">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-search"/></svg>
+      <h2>Search transcript</h2>
+      <span class="panel__hint" id="searchCount">0 matches</span>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body">
+      <div class="field"><span class="field__cursor" aria-hidden="true"></span><input id="searchInput" placeholder="find in transcript…" aria-label="Search query"></div>
+      <div id="searchBody"></div>
+    </div>
+    <footer class="panel__foot"><span class="mono-dim" id="searchFoot">Enter next · Esc closes</span></footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovWorkspace" role="dialog" aria-modal="true" aria-label="Workspace">
+  <div class="panel">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-folder"/></svg>
+      <h2>Workspace</h2>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body">
+      <p class="panel__p">The sandbox root. Every tool path resolves under it.</p>
+      <input class="keyinput" id="wsPath" placeholder="C:\path\to\folder" spellcheck="false" aria-label="Workspace folder">
+      <p class="panel__note" id="wsNote">Enter opens · Esc closes</p>
+    </div>
+    <footer class="panel__foot panel__foot--row">
+      <span class="mono-dim">The folder is saved for the next launch.</span>
+      <span class="panel__actions">
+        <button class="btn" id="wsBrowse" type="button">Browse…</button>
+        <button class="btn btn--approve" id="wsOpen" type="button">Open</button>
+      </span>
+    </footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovPolicy" role="dialog" aria-modal="true" aria-label="Approvals">
+  <div class="panel">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-shield"/></svg>
+      <h2>Approvals</h2>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body">
+      <p class="panel__p">How much the app asks before a tool runs. Ticking a tool below switches to
+        custom and lets you set each one.</p>
+      <div class="policy-modes" id="policyModes"></div>
+      <div class="policy-list" id="policyList"></div>
+    </div>
+    <footer class="panel__foot"><span class="mono-dim" id="policyNote">Every call asks</span></footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovQuestion" role="dialog" aria-modal="true" aria-label="The agent is asking">
+  <div class="panel">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-warn"/></svg>
+      <h2>The agent is asking</h2>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body">
+      <div class="question-text" id="questionText"></div>
+      <textarea class="keyinput question-input" id="questionInput" rows="4"
+        placeholder="your answer…" aria-label="Your answer"></textarea>
+    </div>
+    <footer class="panel__foot panel__foot--row">
+      <span class="mono-dim">Enter sends the answer · Esc leaves it open</span>
+      <button class="btn btn--approve" id="questionSend" type="button">Answer</button>
+    </footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovRename" role="dialog" aria-modal="true" aria-label="Rename session">
+  <div class="panel">
+    <header class="panel__head">
+      <h2>Rename session</h2>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body">
+      <input class="keyinput" id="renameInput" placeholder="session name" spellcheck="false" aria-label="Session name">
+    </div>
+    <footer class="panel__foot panel__foot--row">
+      <span class="mono-dim">Enter renames · Esc cancels</span>
+      <button class="btn btn--approve" id="renameSave" type="button">Rename</button>
+    </footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovSessions" role="dialog" aria-modal="true" aria-label="Sessions">
+  <div class="panel">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-rail"/></svg>
+      <h2>Sessions</h2>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body">
+      <p class="panel__p">Open tabs and saved conversations. A saved row keeps its draft and settings.</p>
+      <input class="keyinput" id="sessionsInput" placeholder="search sessions…" spellcheck="false"
+        aria-label="Search open and saved sessions">
+      <div id="sessionsList"></div>
+    </div>
+    <footer class="panel__foot panel__foot--row">
+      <span class="mono-dim">Enter opens · Ctrl+Shift+P anywhere</span>
+    </footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovKey" role="dialog" aria-modal="true" aria-label="API key">
+  <div class="panel">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-lock"/></svg>
+      <h2 id="keyTitle">API key</h2>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body">
+      <p class="panel__p" id="keyCopy"></p>
+      <div class="keymask" id="keyMask"></div>
+      <input class="keyinput" id="keyInput" type="password" autocomplete="off" aria-label="API key" placeholder="paste key">
+      <p class="panel__note">Sealed with Windows DPAPI. Never echoed to the transcript.</p>
+    </div>
+    <footer class="panel__foot panel__foot--row">
+      <span class="mono-dim">Enter saves &amp; connects</span>
+      <button class="btn btn--deny" id="keyCancel" type="button">Cancel</button>
+    </footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovConfirm" role="dialog" aria-modal="true" aria-label="Confirm">
+  <div class="panel">
+    <header class="panel__head">
+      <h2 id="confirmTitle">Close session</h2>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body">
+      <p class="panel__p" id="confirmText">Close this session? Its transcript and unsent draft are discarded.</p>
+      <p class="panel__note" id="confirmNote">This cannot be undone.</p>
+    </div>
+    <footer class="panel__foot panel__foot--row">
+      <span class="mono-dim">Please confirm</span>
+      <span class="panel__actions">
+        <button class="btn btn--deny" data-close type="button">Cancel</button>
+        <button class="btn btn--danger" id="confirmYes" type="button">Close session</button>
+      </span>
+    </footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovSettings" role="dialog" aria-modal="true" aria-label="Settings">
+  <div class="panel panel--settings">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-gear"/></svg>
+      <h2>Settings</h2>
+      <span class="panel__hint">Look, sound, context budget and skills</span>
+      <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body settings-body" id="settingsBody">
+      <section class="set-sec">
+        <h3>Appearance</h3>
+        <div class="set-row">
+          <span class="set-label">Theme</span>
+          <div class="seg seg--small" id="setTheme" role="radiogroup" aria-label="Theme">
+            <button type="button" data-theme="dark" role="radio" aria-checked="true">DARK</button>
+            <button type="button" data-theme="light" role="radio" aria-checked="false">LIGHT</button>
+            <button type="button" data-theme="system" role="radio" aria-checked="false">SYSTEM</button>
+          </div>
+        </div>
+        <div class="set-row">
+          <label class="set-label" for="setAccent">Accent</label>
+          <span class="set-inline">
+            <input type="color" id="setAccent" value="#22d3ee" aria-label="Accent colour">
+            <input class="keyinput keyinput--short" id="setAccentHex" spellcheck="false" value="#22d3ee" aria-label="Accent hex">
+          </span>
+        </div>
+        <div class="set-row">
+          <label class="set-label" for="setFont">Font size</label>
+          <span class="set-inline">
+            <input type="range" id="setFont" min="9" max="32" step="1" value="13" aria-label="Composer font size">
+            <output id="setFontOut" class="set-out">13px</output>
+          </span>
+        </div>
+        <div class="set-row">
+          <label class="set-label" for="setCompact">Compact transcript</label>
+          <input type="checkbox" id="setCompact" class="switch">
+        </div>
+      </section>
+
+      <section class="set-sec">
+        <h3>Music</h3>
+        <div class="set-row">
+          <label class="set-label" for="setMusic">Background music</label>
+          <input type="checkbox" id="setMusic" class="switch">
+        </div>
+        <div class="set-row">
+          <label class="set-label" for="setVolume">Volume</label>
+          <span class="set-inline">
+            <input type="range" id="setVolume" min="0" max="100" step="1" value="30" aria-label="Music volume">
+            <output id="setVolumeOut" class="set-out">30%</output>
+          </span>
+        </div>
+        <div class="set-row">
+          <label class="set-label" for="setMuffle">Muffle under overlays and when the window loses focus</label>
+          <input type="checkbox" id="setMuffle" class="switch">
+        </div>
+      </section>
+
+      <section class="set-sec">
+        <h3>Context compression</h3>
+        <div class="set-row">
+          <label class="set-label" for="setAutoCompress">Compress automatically</label>
+          <input type="checkbox" id="setAutoCompress" class="switch">
+        </div>
+        <div class="set-row">
+          <label class="set-label" for="setFloor">Large windows: keep free (tokens)</label>
+          <input class="keyinput keyinput--short" type="number" id="setFloor" min="1000" max="200000" step="1000">
+        </div>
+        <div class="set-row">
+          <label class="set-label" for="setPctSmall">Under 128k: reserve %</label>
+          <input class="keyinput keyinput--short" type="number" id="setPctSmall" min="1" max="50">
+        </div>
+        <div class="set-row">
+          <label class="set-label" for="setPctMid">Under 199k: reserve %</label>
+          <input class="keyinput keyinput--short" type="number" id="setPctMid" min="1" max="50">
+        </div>
+        <p class="set-note">Older turns are dropped before a request when the window has this little room left. 200k windows and larger use the token floor; smaller windows use the matching percentage.</p>
+      </section>
+
+      <section class="set-sec">
+        <h3>Sandbox</h3>
+        <div class="set-row">
+          <label class="set-label" for="setSandbox">Workspace root</label>
+          <input class="keyinput" id="setSandbox" spellcheck="false">
+        </div>
+        <div class="set-row set-row--actions">
+          <span class="set-note" id="setSandboxNote"></span>
+          <span class="set-inline">
+            <button class="btn btn--small" id="setSandboxDefault" type="button">Use default</button>
+            <button class="btn btn--small" id="setSandboxBrowse" type="button">Browse…</button>
+            <button class="btn btn--small btn--danger" id="setSandboxClear" type="button">Clear sandbox</button>
+          </span>
+        </div>
+      </section>
+
+      <section class="set-sec">
+        <h3>Skills</h3>
+        <p class="set-note">A skill is instructions that ride with every prompt, plus the mode it implies. The built-ins ship with the app; click a row to use it in the current session.</p>
+        <ul class="skill-list" id="setSkillList"></ul>
+        <div class="skill-add">
+          <input class="keyinput" id="skillName" placeholder="Skill name" spellcheck="false" aria-label="Skill name">
+          <select class="keyinput keyinput--short" id="skillMode" aria-label="Skill mode">
+            <option value="build">Build</option>
+            <option value="plan">Plan</option>
+            <option value="ask">Ask</option>
+            <option value="review">Review</option>
+            <option value="research">Research</option>
+          </select>
+          <textarea class="keyinput skill-prompt" id="skillPrompt" rows="3" placeholder="Instructions the model should follow…" aria-label="Skill instructions"></textarea>
+          <button class="btn btn--approve" id="skillAdd" type="button">Add skill</button>
+        </div>
+      </section>
+    </div>
+    <footer class="panel__foot panel__foot--row">
+      <span class="mono-dim" id="settingsNote">Changes save as you make them.</span>
+      <button class="btn btn--approve" id="settingsDone" type="button">Done</button>
+    </footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovSkills" role="dialog" aria-modal="true" aria-label="Skills">
+  <div class="panel panel--skills">
+    <header class="panel__head">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-cpu"/></svg>
+      <h2>Skills</h2>
+      <span class="panel__hint">Instructions that ride with every prompt</span>
+      <button class="icon-btn" type="button" data-close aria-label="Close skills"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body">
+      <ul class="skill-list skill-list--picker" id="skillPicker"></ul>
+      <p class="set-note">The selected skill sets how the next run behaves. Plan, Ask, Review and Research also narrow which tools may run.</p>
+    </div>
+    <footer class="panel__foot panel__foot--row">
+      <span class="mono-dim">Built-in skills ship with the app.</span>
+      <button class="btn" id="skillsManage" type="button">Manage in Settings</button>
+    </footer>
+  </div>
+</div>
+
+<div class="overlay" id="ovSetup" role="dialog" aria-modal="true" aria-label="Mech setup">
+  <div class="panel panel--setup">
+    <header class="panel__head">
+      <span class="mark">MECH</span>
+      <h2>First-run setup</h2>
+      <span class="panel__hint" id="setupStep">1 of 2</span>
+      <button class="icon-btn" id="setupSkip" type="button" aria-label="Skip setup"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="panel__body" id="setupBody"></div>
+    <footer class="panel__foot panel__foot--row">
+      <span class="mono-dim" id="setupNote">You can change everything later in Settings.</span>
+      <span class="panel__actions">
+        <button class="btn" id="setupBack" type="button">Back</button>
+        <button class="btn btn--approve" id="setupNext" type="button">Continue</button>
+      </span>
+    </footer>
+  </div>
+</div>
+
+<div class="volpop" id="volPop" hidden role="dialog" aria-label="Music volume">
+  <div class="volpop__head"><span>MUSIC</span><button class="icon-btn" id="volClose" type="button" aria-label="Close volume"><svg class="ic ic--sm" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="volpop__row">
+    <input type="range" id="volRange" min="0" max="100" step="1" value="30" aria-label="Volume">
+    <output id="volValue">30%</output>
+  </div>
+  <button class="btn btn--small" id="volMute" type="button">Mute</button>
+</div>
+
+<!-- ── narrow inspector drawer ──────────────────────────────────── -->
+<aside class="drawer" id="drawer" aria-label="Inspector" aria-hidden="true">
+  <header class="drawer__head">
+    <span>INSPECTOR</span>
+    <button class="icon-btn" id="drawerClose" type="button" aria-label="Close inspector">
+      <svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>
+    </button>
+  </header>
+  <div class="drawer__body" id="drawerBody"></div>
+</aside>
+
+<!-- ── background music: loops under everything, muted from the sidebar ── -->
+<audio id="bgm" src="ZOOMIN_AT_MACH_5.mp3" loop preload="auto" aria-hidden="true"></audio>
+
+<script src="app.js"></script>
+</body>
+</html>

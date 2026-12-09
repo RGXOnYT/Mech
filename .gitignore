@@ -1,0 +1,8 @@
+*.exe
+*.exe.tmp
+desktop/build/
+desktop/resp*.json
+desktop/verify-report.json
+b.txt
+t.txt
+vet.txt

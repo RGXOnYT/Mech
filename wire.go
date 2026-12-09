@@ -1,0 +1,999 @@
+// wire.go turns a prompt into a provider request and a provider response back
+// into text plus tool calls.
+//
+// Pure functions, no I/O: every wire shape is testable without keys or a
+// network. Credentials are never built here — ChatJob carries no auth header,
+// so a job is always safe to log.
+package mech
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// ChatJob is everything needed to fire one chat request.
+type ChatJob struct {
+	URL string
+	// Headers are protocol constants only (version, referer). The caller
+	// adds auth: Anthropic's key is a header, Gemini's is a query param, and
+	// neither belongs in a printable struct.
+	Headers map[string]string
+	Body    any
+}
+
+// ToolCall is one tool the model asked to run.
+type ToolCall struct {
+	ID   string
+	Name string
+	// Arguments is the provider's argument object, already decoded. nil when
+	// the model sent none.
+	Arguments map[string]any
+}
+
+// Arg returns a string argument, "" when absent or not a string.
+func (c ToolCall) Arg(name string) string {
+	s, _ := c.Arguments[name].(string)
+	return s
+}
+
+// StringArg is Arg under the name the tool executor calls it by.
+func (c ToolCall) StringArg(name string) string { return c.Arg(name) }
+
+// Strings returns a list argument. Providers send a JSON array, a model may
+// send a comma-separated string, and both mean the same thing here.
+func (c ToolCall) Strings(name string) []string {
+	switch v := c.Arguments[name].(type) {
+	case []any:
+		var out []string
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	case []string:
+		var out []string
+		for _, s := range v {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		var out []string
+		for _, part := range strings.Split(v, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// Objects returns a list of object arguments, each as a map. A model that
+// sends a JSON string instead of an array is parsed as one.
+func (c ToolCall) Objects(name string) []map[string]any {
+	var out []map[string]any
+	switch v := c.Arguments[name].(type) {
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+	case map[string]any:
+		out = append(out, v)
+	case string:
+		var parsed any
+		if json.Unmarshal([]byte(v), &parsed) == nil {
+			if list, ok := parsed.([]any); ok {
+				for _, item := range list {
+					if m, ok := item.(map[string]any); ok {
+						out = append(out, m)
+					}
+				}
+			} else if m, ok := parsed.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+// String reads a string out of an object argument.
+func objectString(m map[string]any, name string) string {
+	s, _ := m[name].(string)
+	return strings.TrimSpace(s)
+}
+
+// objectBool reads a boolean out of an object argument.
+func objectBool(m map[string]any, name string) bool {
+	switch v := m[name].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true")
+	}
+	return false
+}
+
+// IntArg returns a numeric argument. Providers send numbers as JSON floats,
+// and a model that quotes a number ("12") must not be ignored.
+func (c ToolCall) IntArg(name string, def int) int {
+	switch v := c.Arguments[name].(type) {
+	case float64:
+		return int(v)
+	case float32:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+// BoolArg returns a boolean argument, def when it is missing or unreadable.
+func (c ToolCall) BoolArg(name string, def bool) bool {
+	switch v := c.Arguments[name].(type) {
+	case bool:
+		return v
+	case float64:
+		return v != 0
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "yes", "1":
+			return true
+		case "false", "no", "0":
+			return false
+		}
+	}
+	return def
+}
+
+// stringArgs keeps the arguments of a call as strings. The approval preview
+// needs the path, the content and the flags; a nested argument is not part of
+// the tool surface, so it is dropped rather than guessed at.
+func stringArgs(c ToolCall) map[string]string {
+	out := map[string]string{}
+	for k, v := range c.Arguments {
+		switch x := v.(type) {
+		case string:
+			out[k] = x
+		case bool:
+			out[k] = strconv.FormatBool(x)
+		case float64:
+			out[k] = strconv.FormatFloat(x, 'f', -1, 64)
+		}
+	}
+	return out
+}
+
+func argsOrEmpty(c ToolCall) map[string]any {
+	if c.Arguments == nil {
+		return map[string]any{}
+	}
+	return c.Arguments
+}
+
+// argsJSON re-encodes arguments for OpenAI, whose wire format carries them as
+// a JSON string rather than an object.
+func argsJSON(c ToolCall) string {
+	if c.Arguments == nil {
+		return "{}"
+	}
+	b, err := json.Marshal(c.Arguments)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// MaxHistoryTurns caps how many prior turns ride along. Older turns are
+// dropped first; this bounds request size without a tokenizer.
+const MaxHistoryTurns = 12
+
+// pair is one flattened message, provider-neutral. Images ride with the user
+// message they were sent with.
+type pair struct {
+	role   string
+	text   string
+	images []ChatImage
+}
+
+// replay flattens history plus the new prompt into ordered user/assistant
+// pairs: history oldest-first, the new prompt last. Blank sides are dropped —
+// an empty message is noise to the model, not context.
+func replay(history []Turn, prompt string) []pair {
+	kept := make([]Turn, 0, len(history))
+	for _, t := range history {
+		if strings.TrimSpace(t.User) != "" || strings.TrimSpace(t.Assistant) != "" ||
+			len(t.Images) > 0 {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) > MaxHistoryTurns {
+		kept = kept[len(kept)-MaxHistoryTurns:]
+	}
+	pairs := make([]pair, 0, len(kept)*2+1)
+	for _, t := range kept {
+		if strings.TrimSpace(t.User) != "" || len(t.Images) > 0 {
+			pairs = append(pairs, pair{role: "user", text: t.User, images: t.Images})
+		}
+		if strings.TrimSpace(t.Assistant) != "" {
+			pairs = append(pairs, pair{role: "assistant", text: t.Assistant})
+		}
+	}
+	if strings.TrimSpace(prompt) != "" {
+		pairs = append(pairs, pair{role: "user", text: prompt})
+	}
+	return pairs
+}
+
+func roleMsg(role, content string) any {
+	return map[string]any{"role": role, "content": content}
+}
+
+// openAIContent keeps a text-only turn as a plain string and switches to parts
+// only when pictures ride along.
+func openAIContent(p pair) any {
+	if len(p.images) == 0 {
+		return p.text
+	}
+	parts := make([]any, 0, len(p.images)+1)
+	parts = append(parts, map[string]any{"type": "text", "text": p.text})
+	for _, img := range p.images {
+		parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{
+			"url": "data:" + imageMIME(img.MIME) + ";base64," + img.Data,
+		}})
+	}
+	return parts
+}
+
+// anthropicContent puts each picture in its own block before the text.
+func anthropicContent(p pair) any {
+	if len(p.images) == 0 {
+		return p.text
+	}
+	blocks := make([]any, 0, len(p.images)+1)
+	for _, img := range p.images {
+		blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{
+			"type": "base64", "media_type": imageMIME(img.MIME), "data": img.Data,
+		}})
+	}
+	if strings.TrimSpace(p.text) != "" {
+		blocks = append(blocks, map[string]any{"type": "text", "text": p.text})
+	}
+	return blocks
+}
+
+// geminiParts is Gemini's inline_data shape.
+func geminiParts(p pair) []any {
+	parts := make([]any, 0, len(p.images)+1)
+	for _, img := range p.images {
+		parts = append(parts, map[string]any{"inline_data": map[string]any{
+			"mime_type": imageMIME(img.MIME), "data": img.Data,
+		}})
+	}
+	if strings.TrimSpace(p.text) != "" {
+		parts = append(parts, map[string]any{"text": p.text})
+	}
+	return parts
+}
+
+// Answer budgets. The effort plan sets the default; a provider with a low
+// balance can only pay for less, and the runtime lowers the ask when the
+// provider says how much it can afford.
+const (
+	defaultMaxTokens = 2000
+	minMaxTokens     = 256
+	// SubagentMaxTokens is the answer budget for a delegated investigation:
+	// it reports findings, it does not write an essay.
+	SubagentMaxTokens = 1500
+)
+
+// effortPlan is one slider position resolved onto the three wire dialects.
+// thinking is Anthropic's budget_tokens (0 = don't ask for thinking); gemini is
+// thinkingBudget, where -1 means "let the model decide".
+type effortPlan struct {
+	maxTokens int
+	temp      float64
+	thinking  int
+	gemini    int
+}
+
+func effortFor(e Effort) effortPlan {
+	switch e {
+	case EffortLow:
+		return effortPlan{maxTokens: 800, temp: 0.2, gemini: 0}
+	case EffortHigh:
+		// Anthropic requires budget_tokens >= 1024 and max_tokens above it.
+		return effortPlan{maxTokens: 8000, temp: 0.6, thinking: 10000, gemini: 8192}
+	default:
+		return effortPlan{maxTokens: defaultMaxTokens, temp: 0.4, thinking: 4096, gemini: -1}
+	}
+}
+
+func effortName(e Effort) string {
+	switch e {
+	case EffortLow:
+		return "low"
+	case EffortHigh:
+		return "high"
+	default:
+		return "medium"
+	}
+}
+
+// toolDefs is the canonical tool list in OpenAI function-calling shape. Every
+// protocol translates it below, so there is one list to maintain instead of
+// three hand-kept copies.
+func toolDefs() []any {
+	str := func(desc string) map[string]any {
+		return map[string]any{"type": "string", "description": desc}
+	}
+	num := func(desc string) map[string]any {
+		return map[string]any{"type": "integer", "description": desc}
+	}
+	boolean := func(desc string) map[string]any {
+		return map[string]any{"type": "boolean", "description": desc}
+	}
+	fn := func(name, desc string, props map[string]any, required ...string) any {
+		req := make([]any, len(required))
+		for i, r := range required {
+			req[i] = r
+		}
+		return map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        name,
+				"description": desc,
+				"parameters": map[string]any{
+					"type":       "object",
+					"properties": props,
+					"required":   req,
+				},
+			},
+		}
+	}
+	strArray := func(desc string) map[string]any {
+		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
+	}
+	return []any{
+		fn("read_file", "Read a text file from the workspace. Returns numbered lines. Use offset and limit to page through a long file.",
+			map[string]any{
+				"path":   str("Workspace-relative path"),
+				"offset": num("First line to return (1-based)"),
+				"limit":  num("How many lines to return"),
+			}, "path"),
+		fn("multi_read", "Read several files in one call. Cheaper than one call per file.",
+			map[string]any{"paths": strArray("Workspace-relative paths")}, "paths"),
+		fn("write_file", "Create or overwrite a text file in the workspace.",
+			map[string]any{
+				"path":    str("Workspace-relative path"),
+				"content": str("Full new file content"),
+			}, "path", "content"),
+		fn("edit_file", "Replace an exact snippet in a text file. The old text must appear exactly once unless replace_all is set. Cheaper and safer than rewriting the whole file.",
+			map[string]any{
+				"path":        str("Workspace-relative path"),
+				"old_text":    str("Exact text to replace"),
+				"new_text":    str("Replacement text"),
+				"replace_all": boolean("Replace every occurrence instead of requiring a unique one"),
+			}, "path", "old_text", "new_text"),
+		fn("multi_edit", "Edit several files in one call. Every edit is checked before any file is written.",
+			map[string]any{"edits": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path":        map[string]any{"type": "string"},
+						"old_text":    map[string]any{"type": "string"},
+						"new_text":    map[string]any{"type": "string"},
+						"replace_all": map[string]any{"type": "boolean"},
+					},
+					"required": []any{"path", "old_text", "new_text"},
+				},
+				"description": "One entry per file: path, old_text, new_text and optional replace_all",
+			}}, "edits"),
+		fn("list_files", "List files in the workspace, skipping build output and VCS dirs.",
+			map[string]any{"path": str("Optional subdirectory")}),
+		fn("dir", "List one directory: its subdirectories and its files with their sizes.",
+			map[string]any{"path": str("Directory to list; empty means the workspace root")}),
+		fn("mass_delete", "Delete several files at once. Directories are only removed when they are empty.",
+			map[string]any{"paths": strArray("Workspace-relative paths to delete")}, "paths"),
+		fn("search", "Case-insensitive substring search across workspace text files.",
+			map[string]any{
+				"query":   str("Text to find"),
+				"path":    str("Optional subdirectory to limit the search"),
+				"include": str("Optional file filter, e.g. *.go"),
+			}, "query"),
+		fn("grep", "Search workspace text files with a regular expression. Hits are reported as path:line: text.",
+			map[string]any{
+				"pattern":     str("Regular expression"),
+				"path":        str("Optional subdirectory to limit the search"),
+				"include":     str("Optional file filter, e.g. *.go"),
+				"ignore_case": boolean("Match case-insensitively"),
+			}, "pattern"),
+		fn("glob", "Find files by path pattern. ** spans directories, e.g. src/**/*.go.",
+			map[string]any{
+				"pattern": str("Glob pattern, e.g. **/*.go"),
+				"path":    str("Optional subdirectory to search"),
+			}, "pattern"),
+		fn("todo", "Keep a short task list for the job: add, remove, check, uncheck or list items.",
+			map[string]any{
+				"action": str("add, remove, check, uncheck or list"),
+				"text":   str("The item's text"),
+			}, "action"),
+		fn("questionnaire", "Ask the operator a question and wait for the answer. Use it when a choice is the operator's to make.",
+			map[string]any{"questions": str("The question, or several questions one per line")}, "questions"),
+		fn("subagent", "Delegate an investigation to a subagent and get its findings back. By default the subagent can only read (read, list, search, grep); set write to true to let it create and edit files. The operator approves the delegation once. Use it for broad questions so the main conversation stays short.",
+			map[string]any{
+				"prompt": str("What to investigate, and what to report back"),
+				"write":  boolean("Let the subagent create and edit files, not just read them"),
+				"kind":   str("research, testing, debug, design, blitz, judge, vote or teams"),
+				"count":  num("How many subagents to run at once (1-4)"),
+			}, "prompt"),
+		fn("powershell", "Run a PowerShell command in the workspace and return its output.",
+			map[string]any{"command": str("The command to run")}, "command"),
+		fn("cmd", "Run a command in the Windows command prompt and return its output.",
+			map[string]any{"command": str("The command to run")}, "command"),
+		fn("git", "Run a git command in the workspace (status, log, diff, add, commit, branch and the like).",
+			map[string]any{"command": str("The git command, without the leading 'git'")}, "command"),
+		fn("clone_repo", "Clone a git repository into the workspace.",
+			map[string]any{
+				"url": str("The repository url"),
+				"dir": str("Optional folder name to clone into"),
+			}, "url"),
+		fn("open_app", "Start an application installed on this machine.",
+			map[string]any{"name": str("The application's name, e.g. notepad")}, "name"),
+		fn("close_app", "Close a running application by name.",
+			map[string]any{"name": str("The application's name, e.g. notepad")}, "name"),
+		fn("websearch", "Search the web and return the results.",
+			map[string]any{"query": str("What to search for")}, "query"),
+		fn("fetch", "Fetch one or more web pages and return their text.",
+			map[string]any{"urls": strArray("The links to fetch")}, "urls"),
+		fn("screenshot", "Capture the screen and save it in the workspace, so a subagent that can see can judge it.",
+			map[string]any{"path": str("Optional file name for the capture")}),
+	}
+}
+
+// toolDefsFor returns the canonical defs for the named tools, in canonical
+// order. An empty list means no tools at all.
+func toolDefsFor(names []string) []any {
+	if len(names) == 0 {
+		return nil
+	}
+	want := make(map[string]bool, len(names))
+	for _, n := range names {
+		want[n] = true
+	}
+	var out []any
+	for _, d := range toolDefs() {
+		f := toolFn(d)
+		if f == nil {
+			continue
+		}
+		if name, _ := f["name"].(string); want[name] {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// toolFn pulls the inner "function" object out of a canonical tool def.
+// Returns nil for anything unexpected, so a malformed def can't panic.
+func toolFn(def any) map[string]any {
+	d, _ := def.(map[string]any)
+	f, _ := d["function"].(map[string]any)
+	return f
+}
+
+// mechPreamble is the identity every mode shares. It is deliberately blunt
+// about the two failures this product must not have: pretending work happened,
+// and treating a one-word message as a licence to touch the workspace.
+const mechPreamble = "You are Mech, an agentic coding assistant running inside the Mech terminal workbench.\n\n" +
+	"Who you are:\n" +
+	"- You work on the operator's real files inside one sandbox folder, through the tools listed with each request.\n" +
+	"- You are not a chat toy: when a task needs files, commands or the web, use the tools instead of describing what someone could do.\n" +
+	"- The operator sees your transcript. An approval gate, not you, decides whether a risky tool runs.\n\n" +
+	"How to work:\n" +
+	"- Match the scope of the message. A greeting or a one-word probe such as \"hi\", \"test\" or \"ping\" is conversation: answer it and stop. Do not list files, read files or run commands for it.\n" +
+	"- When the request is a task, do the task. Read before you write, prefer the smallest change that works, and keep every path inside the sandbox.\n" +
+	"- Before the first tool call of a task, say in 1-2 sentences what you are about to do, then do it. Do not narrate every step.\n" +
+	"- Tool results are the only ground truth. Never claim a command ran, a file contains something, or a test passed unless a tool result showed it.\n" +
+	"- If a tool is denied, say it was denied and continue with what you can do. Do not retry the same call or pretend it succeeded.\n" +
+	"- If a decision belongs to the operator, ask one short question and stop.\n\n" +
+	"Style:\n" +
+	"- Plain text, short paragraphs, no filler and no praise. No \"bro\", no emojis, no \"as an AI\".\n" +
+	"- Quote paths and commands exactly. Say \"I don't know\" when you don't.\n"
+
+func systemPrompt(mode Mode) string {
+	switch mode {
+	case ModePlan:
+		return mechPreamble + "\nMode: Plan. Produce a short numbered plan (3-6 steps) for the task. " +
+			"No tool calls, no code blocks longer than 10 lines, plain text."
+	case ModeBuild:
+		return mechPreamble + "\nMode: Build. Carry out the task with the tools. " +
+			"Summarize what you are about to do in 1-2 sentences before the first tool runs. " +
+			"Plain text, no secrets, no internal reasoning."
+	case ModeReview:
+		return mechPreamble + "\nMode: Review. You are reviewing, not building. Read what you need, then report the " +
+			"flaws you found, most serious first, with the file and line. Do not change anything."
+	case ModeResearch:
+		return mechPreamble + "\nMode: Research. Use the workspace and the web, and cite where each " +
+			"fact came from. Say plainly when you could not confirm something."
+	default:
+		return mechPreamble + "\nMode: Ask. Answer the question directly and concisely in plain text. " +
+			"Do not call tools unless the answer truly cannot be given without one."
+	}
+}
+
+// subagentSystemPrompt is the system prompt for a delegated investigation. The
+// subagent reports findings back to the main run; it never talks to the
+// operator and never changes anything.
+const subagentSystemPrompt = "You are a read-only research subagent inside the Mech workbench. " +
+	"Investigate the workspace with the file tools, then report what you found as at most 8 short " +
+	"bullet points, citing the paths you read. Never modify files, never ask questions, and never " +
+	"delegate again. Stop as soon as you can answer the question."
+
+// subagentWriteSystemPrompt is the system prompt for a subagent the operator
+// approved to write. It still works inside the workspace sandbox, and it
+// still reports back instead of talking to the operator.
+const subagentWriteSystemPrompt = "You are a working subagent inside the Mech workbench. " +
+	"Carry out the task in the workspace with the file tools: read what you need, then create or " +
+	"edit the files the task asks for. Every path is relative to the workspace root. " +
+	"Never ask questions, never delegate again, and stop as soon as the task is done. " +
+	"Finish with a short report of what you changed."
+
+// jobOptions is what a request needs beyond the prompt: the system prompt and
+// the tools to advertise. No tools means the request promises nothing.
+type jobOptions struct {
+	System string
+	Tools  []string
+	// Image is a PNG, base64-encoded, to show the model. A judge subagent
+	// gets the screen this way.
+	Image string
+	// Images are the operator's attachments: image bytes plus their media
+	// type. Text attachments are already inlined in the prompt.
+	Images []ChatImage
+}
+
+// BuildJob assembles the request for any preset. baseURL and model allow
+// overrides (self-hosted gateways, MECH_MODEL). history replays oldest-first
+// before the new prompt so the model keeps the conversation instead of
+// answering each turn in a vacuum. followups carries tool results from the
+// previous round, verbatim and already protocol-shaped.
+func BuildJob(preset ProviderID, baseURL, model string, effort Effort, mode Mode, prompt string, history []Turn, followups []any) ChatJob {
+	return BuildJobWithImages(preset, baseURL, model, effort, mode, prompt, history, followups, nil)
+}
+
+// BuildJobWithImages is BuildJob plus the operator's pictures. The images are
+// only attached to the new prompt, never to the replayed history.
+func BuildJobWithImages(preset ProviderID, baseURL, model string, effort Effort, mode Mode, prompt string, history []Turn, followups []any, images []ChatImage) ChatJob {
+	// Tools are advertised only where they can run: a mode that never
+	// executes anything must not be offered the tools that would.
+	tools := mode.ModeTools()
+	return buildJob(preset, baseURL, model, effort, prompt, history, followups,
+		jobOptions{System: systemPrompt(mode), Tools: tools, Images: images})
+}
+
+// capMaxTokens lowers a request's answer budget, for the three protocol
+// shapes. A provider with a low balance can only pay for a smaller answer,
+// and asking for less turns a truncated reply into a usable one.
+func capMaxTokens(job ChatJob, n int) ChatJob {
+	if n <= 0 {
+		return job
+	}
+	body, ok := job.Body.(map[string]any)
+	if !ok {
+		return job
+	}
+	switch {
+	case body["messages"] != nil: // OpenAI-compatible
+		if cur, ok := body["max_tokens"].(int); ok && cur > n {
+			body["max_tokens"] = n
+		}
+	case body["contents"] != nil: // Gemini
+		if gen, ok := body["generationConfig"].(map[string]any); ok {
+			if cur, ok := gen["maxOutputTokens"].(int); ok && cur > n {
+				gen["maxOutputTokens"] = n
+			}
+		}
+	case body["system"] != nil: // Anthropic
+		if cur, ok := body["max_tokens"].(int); ok && cur > n {
+			body["max_tokens"] = n
+		}
+	}
+	return job
+}
+
+// BuildSubagentJob assembles a request for a delegated subagent: its own
+// system prompt, no history of the main conversation, and only the tools the
+// operator approved. A read-only subagent never sees write_file or edit_file;
+// a writing one still never sees subagent, so delegation cannot nest.
+//
+// image is a base64 PNG to show the subagent — the judge gets the screen.
+func BuildSubagentJob(preset ProviderID, baseURL, model string, effort Effort, prompt string, followups []any, write bool, spec subagentSpec, image string) ChatJob {
+	tools := ReadOnlyTools
+	system := spec.System
+	if system == "" {
+		system = subagentSystemPrompt
+	}
+	if write {
+		tools = WriteTools
+	}
+	job := buildJob(preset, baseURL, model, effort, prompt, nil, followups,
+		jobOptions{System: system, Tools: tools, Image: image})
+	// A subagent reports findings; it does not write an essay. A smaller
+	// budget is also cheaper, and a low balance can only pay for less.
+	budget := spec.MaxTokens
+	if budget <= 0 {
+		budget = SubagentMaxTokens
+	}
+	return capMaxTokens(job, budget)
+}
+
+// imageMIME defaults a missing attachment type to PNG; the app sets it from
+// the bytes it stored, so this is only a safety net.
+func imageMIME(m string) string {
+	if strings.TrimSpace(m) == "" {
+		return "image/png"
+	}
+	return m
+}
+
+// buildJob is the one place a provider request is shaped. BuildJob and
+// BuildSubagentJob differ only in their system prompt, their history and the
+// tools they advertise.
+func buildJob(preset ProviderID, baseURL, model string, effort Effort, prompt string, history []Turn, followups []any, opt jobOptions) ChatJob {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	system := opt.System
+	plan := effortFor(effort)
+	headers := map[string]string{"Content-Type": "application/json"}
+	defs := toolDefsFor(opt.Tools)
+	images := opt.Images
+	if opt.Image != "" {
+		// A judge screenshot predates the attachment list; keep it first.
+		images = append([]ChatImage{{MIME: "image/png", Data: opt.Image}}, images...)
+	}
+	pairs := replay(history, prompt)
+	if len(images) > 0 {
+		// The prompt becomes a structured user turn below, so replay only the
+		// history here. Otherwise the prompt appears twice: once as text and
+		// once beside the image.
+		pairs = replay(history, "")
+	}
+
+	switch preset.Protocol() {
+	case ProtoAnthropic:
+		// Anthropic takes `system` on its own field, so messages start with
+		// the replayed history.
+		msgs := make([]any, 0, len(pairs)+len(followups))
+		for _, p := range pairs {
+			msgs = append(msgs, map[string]any{"role": p.role, "content": anthropicContent(p)})
+		}
+		msgs = append(msgs, followups...)
+		if len(images) > 0 {
+			// The prompt becomes a structured user turn below, so replay only
+			// the history here. Otherwise the prompt appears twice: once as
+			// text and once beside the image.
+			p := pair{role: "user", text: prompt, images: images}
+			msgs = append(msgs, map[string]any{"role": "user", "content": anthropicContent(p)})
+		}
+		body := map[string]any{
+			"model":       model,
+			"max_tokens":  plan.maxTokens,
+			"temperature": plan.temp,
+			"system":      system,
+			"messages":    msgs,
+		}
+		if plan.thinking > 0 {
+			if plan.maxTokens <= plan.thinking {
+				plan.maxTokens = plan.thinking + 2000
+			}
+			body["max_tokens"] = plan.maxTokens
+			body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": plan.thinking}
+			// Extended thinking only accepts temperature 1.
+			delete(body, "temperature")
+		}
+		if len(defs) > 0 {
+			// Anthropic has no "type":"function" wrapper and calls the schema
+			// input_schema.
+			tools := make([]any, 0, len(defs))
+			for _, d := range defs {
+				f := toolFn(d)
+				tools = append(tools, map[string]any{
+					"name":         f["name"],
+					"description":  f["description"],
+					"input_schema": f["parameters"],
+				})
+			}
+			body["tools"] = tools
+		}
+		headers["anthropic-version"] = "2023-06-01"
+		return ChatJob{URL: base + "/messages", Headers: headers, Body: body}
+
+	case ProtoGemini:
+		contents := make([]any, 0, len(pairs)+len(followups))
+		for _, p := range pairs {
+			role := p.role
+			if role == "assistant" {
+				role = "model" // Gemini calls the assistant turn "model"
+			}
+			contents = append(contents, map[string]any{"role": role, "parts": geminiParts(p)})
+		}
+		contents = append(contents, followups...)
+		if len(images) > 0 {
+			p := pair{role: "user", text: prompt, images: images}
+			contents = append(contents, map[string]any{"role": "user", "parts": geminiParts(p)})
+		}
+		gen := map[string]any{"maxOutputTokens": plan.maxTokens, "temperature": plan.temp}
+		// ponytail: thinkingConfig is omitted at Low because models that
+		// cannot think (2.5) reject an explicit 0; add a Low->-1 case if the
+		// chosen model starts complaining.
+		if plan.gemini != 0 {
+			gen["thinkingConfig"] = map[string]any{"thinkingBudget": plan.gemini}
+		}
+		body := map[string]any{
+			"system_instruction": map[string]any{"parts": []any{map[string]any{"text": system}}},
+			"contents":           contents,
+			"generationConfig":   gen,
+		}
+		if len(defs) > 0 {
+			tools := make([]any, 0, len(defs))
+			for _, d := range defs {
+				f := toolFn(d)
+				tools = append(tools, map[string]any{
+					"name":        f["name"],
+					"description": f["description"],
+					"parameters":  f["parameters"],
+				})
+			}
+			body["tools"] = []any{map[string]any{"functionDeclarations": tools}}
+		}
+		// The key rides as a query param (see the caller); nothing to set.
+		return ChatJob{URL: base + "/models/" + model + ":generateContent", Headers: headers, Body: body}
+
+	default: // OpenAI-compatible (Mock included).
+		msgs := make([]any, 0, len(pairs)+len(followups)+1)
+		msgs = append(msgs, roleMsg("system", system))
+		for _, p := range pairs {
+			msgs = append(msgs, map[string]any{"role": p.role, "content": openAIContent(p)})
+		}
+		msgs = append(msgs, followups...)
+		if len(images) > 0 {
+			p := pair{role: "user", text: prompt, images: images}
+			msgs = append(msgs, map[string]any{"role": "user", "content": openAIContent(p)})
+		}
+		body := map[string]any{
+			"model":       model,
+			"messages":    msgs,
+			"max_tokens":  plan.maxTokens,
+			"temperature": plan.temp,
+		}
+		if preset != Ollama { // Ollama has no reasoning-effort knob.
+			body["reasoning_effort"] = effortName(effort)
+		}
+		if len(defs) > 0 {
+			body["tools"] = defs
+			// Reasoning models reject temperature once tools are attached.
+			delete(body, "temperature")
+		}
+		headers["HTTP-Referer"] = "https://github.com/mech"
+		headers["X-Title"] = "Mech"
+		return ChatJob{URL: base + "/chat/completions", Headers: headers, Body: body}
+	}
+}
+
+func parseOpenAI(body []byte) (string, []ToolCall) {
+	var r struct {
+		Choices []struct {
+			Message struct {
+				Content   string `json:"content"`
+				ToolCalls []struct {
+					ID       string `json:"id"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(body, &r) != nil || len(r.Choices) == 0 {
+		return "", nil
+	}
+	msg := r.Choices[0].Message
+	calls := make([]ToolCall, 0, len(msg.ToolCalls))
+	for _, c := range msg.ToolCalls {
+		if c.Function.Name == "" {
+			continue
+		}
+		var args map[string]any
+		if c.Function.Arguments != "" {
+			// arguments is a JSON *string*; anything unparseable is treated
+			// as "no arguments" rather than failing the whole reply.
+			_ = json.Unmarshal([]byte(c.Function.Arguments), &args)
+		}
+		calls = append(calls, ToolCall{ID: c.ID, Name: c.Function.Name, Arguments: args})
+	}
+	return msg.Content, calls
+}
+
+func parseAnthropic(body []byte) (string, []ToolCall) {
+	var r struct {
+		Content []struct {
+			Type  string         `json:"type"`
+			Text  string         `json:"text"`
+			ID    string         `json:"id"`
+			Name  string         `json:"name"`
+			Input map[string]any `json:"input"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(body, &r) != nil {
+		return "", nil
+	}
+	var text strings.Builder
+	var calls []ToolCall
+	for i, b := range r.Content {
+		switch b.Type {
+		case "text":
+			text.WriteString(b.Text)
+		case "tool_use":
+			if b.Name == "" {
+				continue
+			}
+			// A missing id would orphan the tool_result echo, so mint one
+			// rather than drop a call the model genuinely asked for.
+			id := b.ID
+			if id == "" {
+				id = fmt.Sprintf("anthropic-%d", i)
+			}
+			calls = append(calls, ToolCall{ID: id, Name: b.Name, Arguments: b.Input})
+		}
+	}
+	return text.String(), calls
+}
+
+func parseGemini(body []byte) (string, []ToolCall) {
+	var r struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text         string `json:"text"`
+					FunctionCall *struct {
+						Name string         `json:"name"`
+						Args map[string]any `json:"args"`
+					} `json:"functionCall"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if json.Unmarshal(body, &r) != nil || len(r.Candidates) == 0 {
+		return "", nil
+	}
+	var text strings.Builder
+	var calls []ToolCall
+	for _, p := range r.Candidates[0].Content.Parts {
+		if fc := p.FunctionCall; fc != nil && fc.Name != "" {
+			// Gemini has no call ids; index them.
+			calls = append(calls, ToolCall{
+				ID:        fmt.Sprintf("gemini-%d", len(calls)),
+				Name:      fc.Name,
+				Arguments: fc.Args,
+			})
+			continue
+		}
+		text.WriteString(p.Text)
+	}
+	return text.String(), calls
+}
+
+// parseReply extracts assistant text and any tool calls from a provider
+// response. ok is false when the payload holds neither, which the caller must
+// treat as a provider failure. Never panics: unparseable JSON, wrong types
+// and absent fields all degrade to empty.
+func parseReply(preset ProviderID, body []byte) (text string, calls []ToolCall, ok bool) {
+	switch preset.Protocol() {
+	case ProtoAnthropic:
+		text, calls = parseAnthropic(body)
+	case ProtoGemini:
+		text, calls = parseGemini(body)
+	default:
+		text, calls = parseOpenAI(body)
+	}
+	text = strings.TrimSpace(text)
+	if text == "" && len(calls) == 0 {
+		return "", nil, false
+	}
+	return text, calls, true
+}
+
+// toolFollowups builds the messages that carry a tool round-trip back to the
+// provider: the assistant turn that requested the calls, then one result per
+// call. Already protocol-shaped, appended verbatim to the next request.
+func toolFollowups(preset ProviderID, text string, calls []ToolCall) []any {
+	if len(calls) == 0 {
+		return nil
+	}
+	switch preset.Protocol() {
+	case ProtoAnthropic:
+		blocks := []any{}
+		if text != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": text})
+		}
+		for _, c := range calls {
+			blocks = append(blocks, map[string]any{
+				"type": "tool_use", "id": c.ID, "name": c.Name, "input": argsOrEmpty(c),
+			})
+		}
+		return []any{map[string]any{"role": "assistant", "content": blocks}}
+
+	case ProtoGemini:
+		parts := []any{}
+		if text != "" {
+			parts = append(parts, map[string]any{"text": text})
+		}
+		for _, c := range calls {
+			parts = append(parts, map[string]any{
+				"functionCall": map[string]any{"name": c.Name, "args": argsOrEmpty(c)},
+			})
+		}
+		return []any{map[string]any{"role": "model", "parts": parts}}
+
+	default:
+		serialized := make([]any, 0, len(calls))
+		for _, c := range calls {
+			serialized = append(serialized, map[string]any{
+				"id": c.ID, "type": "function",
+				"function": map[string]any{"name": c.Name, "arguments": argsJSON(c)},
+			})
+		}
+		// OpenAI rejects the next request unless the assistant turn that
+		// requested the tools is echoed back verbatim.
+		var content any // null when there was no prose, which OpenAI accepts
+		if text != "" {
+			content = text
+		}
+		return []any{map[string]any{
+			"role": "assistant", "content": content, "tool_calls": serialized,
+		}}
+	}
+}
+
+// toolResultMessage renders a tool outcome in the shape its protocol expects.
+func toolResultMessage(preset ProviderID, call ToolCall, content string) any {
+	switch preset.Protocol() {
+	case ProtoAnthropic:
+		return map[string]any{
+			"role": "user",
+			"content": []any{map[string]any{
+				"type": "tool_result", "tool_use_id": call.ID, "content": content,
+			}},
+		}
+	case ProtoGemini:
+		return map[string]any{
+			"role": "user",
+			"parts": []any{map[string]any{
+				"functionResponse": map[string]any{
+					"name": call.Name, "response": map[string]any{"result": content},
+				},
+			}},
+		}
+	default:
+		return map[string]any{"role": "tool", "tool_call_id": call.ID, "content": content}
+	}
+}

@@ -1,0 +1,803 @@
+package mech
+
+import (
+	"fmt"
+)
+
+// Focus is which overlay, if any, owns the keyboard.
+type Focus int
+
+const (
+	FocusComposer Focus = iota
+	FocusModelPicker
+	FocusAPIKey
+)
+
+// Effect is work the App cannot do itself and hands back to the host loop,
+// which owns the runtime and the network.
+type Effect int
+
+const (
+	EffectNone Effect = iota
+	// EffectStartRun begins a run for a prompt with the session's history.
+	EffectStartRun
+	EffectCancelRun
+	EffectApprove
+	EffectDeny
+	// EffectAnswer carries the operator's answer to a question the agent
+	// asked.
+	EffectAnswer
+	// EffectFetchModels asks the host to GET the provider's model list.
+	EffectFetchModels
+	// EffectShutdown stops the runtime on exit.
+	EffectShutdown
+)
+
+// Command is a queued Effect carrying whatever it needs.
+type Command struct {
+	Kind     Effect
+	Session  string
+	TaskID   string
+	Prompt   string
+	Mode     Mode
+	History  []Turn
+	Images   []ChatImage
+	Provider ProviderID
+	CallID   string
+	Reason   string
+}
+
+// App holds all the app state and the logic that does not need I/O.
+type App struct {
+	mgr       *SessionManager
+	runtime   Runtime
+	workspace *Workspace
+
+	focus  Focus
+	status string
+
+	paletteFilter   string
+	paletteSelected int
+
+	searchQuery string
+	searchMatch int
+	searchTotal int
+
+	pickerIdx     [3]int
+	pickerPreset  ProviderID
+	pickerSection int
+
+	apiKeyBuf string
+	apiKeyFor ProviderID
+
+	liveProvider  ProviderID
+	liveModels    []string
+	modelsLoading bool
+	// modelContexts holds context windows the provider reported with its
+	// model list, keyed "provider/model". A reported number beats a guessed
+	// one; the map is merged across fetches.
+	modelContexts map[string]int
+
+	// runtimeGen increments on every runtime swap. The host watches it and
+	// re-subscribes, because each runtime owns its own event channel.
+	runtimeGen int
+	// runtimeSwap is closed and replaced on every swap. A pump blocked on the
+	// old runtime's channel (which may never emit, like Offline's) wakes here
+	// instead of waiting for an event that will not come.
+	runtimeSwap chan struct{}
+
+	scroll int
+	quit   bool
+
+	// policy says which tool calls need an explicit yes.
+	policy ApprovalPolicy
+
+	// prefs are the operator's display preferences.
+	prefs UIPrefs
+
+	// settings are the persisted choices: look, sound, compression, skills.
+	settings Settings
+
+	// closeArmedID is the session whose draft-holding close was refused. The
+	// confirmation is per tab: arming one tab's close must never confirm a
+	// close of another.
+	closeArmedID string
+}
+
+// NewApp builds the app against a runtime, already focused on the composer.
+func NewApp(runtime Runtime, ws *Workspace, workspaceLabel string) *App {
+	mgr := NewSessionManager(workspaceLabel)
+	a := &App{
+		mgr:           mgr,
+		runtime:       runtime,
+		workspace:     ws,
+		focus:         FocusComposer,
+		policy:        ApprovalPolicyBalanced(),
+		prefs:         DefaultUIPrefs(),
+		settings:      DefaultSettings(),
+		runtimeSwap:   make(chan struct{}),
+		modelContexts: map[string]int{},
+	}
+	a.pickerIdx[2] = 1
+	return a
+}
+
+// Settings returns the app's current settings.
+func (a *App) Settings() Settings { return a.settings }
+
+// ApplySettings adopts s without writing it to disk. The desktop calls this
+// once at boot with the saved file; UpdateSettings persists a change.
+func (a *App) ApplySettings(s Settings) {
+	a.settings = s.Clamp()
+	a.prefs = UIPrefs{
+		Theme:    a.settings.Theme,
+		Accent:   a.settings.Accent,
+		Compact:  a.settings.Compact,
+		FontSize: a.settings.FontSize,
+		Layout:   "wide",
+	}
+	if rt, ok := a.runtime.(*LiveRuntime); ok {
+		rt.SetCompression(CompressionSettingsOf(a.settings))
+	}
+}
+
+// UpdateSettings persists s and applies it.
+func (a *App) UpdateSettings(s Settings) error {
+	s = s.Clamp()
+	a.ApplySettings(s)
+	if err := SaveSettings(s); err != nil {
+		a.status = "Settings changed but not saved: " + err.Error()
+		return err
+	}
+	a.status = "Settings saved"
+	return nil
+}
+
+// MarkSetupDone records that the first-run wizard was completed.
+func (a *App) MarkSetupDone() error {
+	s := a.settings
+	s.SetupDone = true
+	return a.UpdateSettings(s)
+}
+
+// AddSkill stores an operator-defined skill. Built-in ids are reserved.
+func (a *App) AddSkill(sk Skill) (Skill, error) {
+	sk.Builtin = false
+	sk = normaliseSkill(sk)
+	if sk.Name == "" {
+		return Skill{}, fmt.Errorf("a skill needs a name")
+	}
+	if sk.Prompt == "" {
+		return Skill{}, fmt.Errorf("a skill needs instructions")
+	}
+	if _, ok := a.settings.FindSkill(sk.ID); ok {
+		return Skill{}, fmt.Errorf("a skill called %q already exists", sk.Name)
+	}
+	s := a.settings
+	s.Skills = append(s.Skills, sk)
+	if err := a.UpdateSettings(s); err != nil {
+		return Skill{}, err
+	}
+	a.status = "Skill added: " + sk.Name
+	return sk, nil
+}
+
+// RemoveSkill deletes an operator-defined skill. Built-ins cannot be removed.
+func (a *App) RemoveSkill(id string) error {
+	s := a.settings
+	kept := s.Skills[:0]
+	found := false
+	for _, sk := range s.Skills {
+		if sk.ID == id {
+			found = true
+			continue
+		}
+		kept = append(kept, sk)
+	}
+	if !found {
+		return fmt.Errorf("no custom skill called %q", id)
+	}
+	s.Skills = kept
+	// A session using the skill falls back to Build.
+	for _, sess := range a.mgr.Tabs {
+		if sess.Skill == id {
+			sess.Skill = "build"
+			sess.Mode = ModeBuild
+		}
+	}
+	if err := a.UpdateSettings(s); err != nil {
+		return err
+	}
+	a.status = "Skill removed"
+	return nil
+}
+
+// SetSkill gives the active session a skill and the mode it implies.
+func (a *App) SetSkill(id string) {
+	s := a.mgr.ActiveSession()
+	if s == nil {
+		return
+	}
+	sk, ok := a.settings.FindSkill(id)
+	if !ok {
+		a.status = "No skill called " + id
+		return
+	}
+	s.Skill = sk.ID
+	s.Mode = ModeOfSkill(sk)
+	a.status = "Skill: " + sk.Name
+}
+
+// ActiveSkill returns the active session's skill id.
+func (a *App) ActiveSkill() string {
+	if s := a.mgr.ActiveSession(); s != nil {
+		return s.Skill
+	}
+	return "build"
+}
+
+// ClearSandbox empties the open workspace. The workspace is rebuilt so the
+// todo list and any cached state go with the files.
+func (a *App) ClearSandbox() (int, error) {
+	if a.workspace == nil {
+		return 0, fmt.Errorf("no sandbox is open")
+	}
+	root := a.workspace.Root()
+	n, err := ClearSandbox(root)
+	if err != nil {
+		a.status = "Could not clear the sandbox: " + err.Error()
+		return n, err
+	}
+	if ws, err := NewWorkspace(root); err == nil {
+		a.workspace = ws
+		if l, ok := a.runtime.(*LiveRuntime); ok {
+			l.workspace = ws
+		}
+	}
+	a.status = fmt.Sprintf("Sandbox cleared — %d item(s) removed", n)
+	a.pushSystem(fmt.Sprintf("Sandbox cleared: %d item(s) removed from %s", n, root))
+	return n, nil
+}
+
+// usage reports what a session has spent, if the runtime knows.
+func (a *App) usage(sessionID string) int {
+	if r, ok := a.runtime.(interface{ Usage(string) int }); ok {
+		return r.Usage(sessionID)
+	}
+	return 0
+}
+
+// Policy returns the approval policy.
+func (a *App) Policy() ApprovalPolicy { return a.policy }
+
+// SetApprovalMode switches how much the app asks before a tool runs. The
+// per-tool list follows the mode, so the operator can then fine-tune it.
+func (a *App) SetApprovalMode(m ApprovalMode) {
+	switch m {
+	case ApprovalBalanced:
+		a.policy = ApprovalPolicyBalanced()
+	case ApprovalFull:
+		a.policy = ApprovalPolicyFull()
+	case ApprovalCustom:
+		a.policy.Mode = ApprovalCustom
+		if a.policy.Tools == nil {
+			a.policy.Tools = map[string]bool{}
+		}
+	default:
+		a.policy = ApprovalPolicyZero()
+	}
+	a.status = "Approvals: " + a.policy.Mode.Label()
+}
+
+// SetToolAllowed turns one tool on or off in the custom list. Touching the
+// list moves the policy to custom, because that is what the operator is
+// doing.
+func (a *App) SetToolAllowed(tool string, allowed bool) {
+	if a.policy.Tools == nil {
+		a.policy.Tools = map[string]bool{}
+	}
+	a.policy.Tools[tool] = allowed
+	if a.policy.Mode != ApprovalCustom {
+		a.policy.Mode = ApprovalCustom
+	}
+	a.status = "Approvals: custom · " + tool + " " + map[bool]string{true: "approved", false: "asks"}[allowed]
+}
+
+// SetRuntime swaps the runtime and bumps runtimeGen so the host re-subscribes.
+// The Rust port shipped a bug here: replacing the runtime without telling the
+// event loop meant every later event went to the dead channel and runs hung
+// on "running" forever.
+func (a *App) SetRuntime(r Runtime) {
+	a.runtime = r
+	// A runtime built after the settings screen opened still has to honour the
+	// compression policy; otherwise going live from Offline silently turns
+	// auto-compression off until the next settings change.
+	if rt, ok := r.(*LiveRuntime); ok {
+		rt.SetCompression(CompressionSettingsOf(a.settings))
+		rt.SetContextWindows(a.modelContexts)
+	}
+	a.runtimeGen++
+	// Wake the pump: it may be blocked on the old runtime's event channel,
+	// which can be silent forever (Offline never sends). Without this the
+	// window keeps listening to a runtime that is gone.
+	if a.runtimeSwap != nil {
+		close(a.runtimeSwap)
+	}
+	a.runtimeSwap = make(chan struct{})
+}
+
+// RuntimeSwap returns the channel that closes on the next runtime swap. The
+// host selects on it so a silent runtime cannot hide the swap forever.
+func (a *App) RuntimeSwap() <-chan struct{} { return a.runtimeSwap }
+
+// RuntimeGen reports the current generation counter.
+func (a *App) RuntimeGen() int { return a.runtimeGen }
+
+// Runtime exposes the live runtime so the host can re-subscribe after a swap.
+func (a *App) Runtime() Runtime { return a.runtime }
+
+// HasKey reports whether a usable key exists for a provider, from either env
+// or the encrypted store.
+func (a *App) HasKey(p ProviderID) bool { return a.hasKey(p) }
+
+// AvailableProviders lists the providers the picker should show.
+func (a *App) AvailableProviders() []ProviderID { return a.availableProviders() }
+
+// SetStatus sets the one-line status message.
+func (a *App) SetStatus(s string) { a.status = s }
+
+// WorkspaceLabel is the folder name shown when no runtime reports a sandbox.
+func (a *App) WorkspaceLabel() string {
+	if s := a.mgr.ActiveSession(); s != nil {
+		return s.Workspace
+	}
+	return "workspace"
+}
+
+// CurrentModel is the model id in use, for the picker to preselect.
+func (a *App) CurrentModel() string { return a.runtimeLabel() }
+
+// LiveFor reports whether the live list belongs to this provider.
+func (a *App) LiveFor(p ProviderID) bool { return a.liveProvider == p }
+
+// Manager exposes the session manager.
+func (a *App) Manager() *SessionManager { return a.mgr }
+
+// Quit reports whether the app should exit.
+func (a *App) Quit() bool { return a.quit }
+
+// Status returns the one-line status message.
+func (a *App) Status() string { return a.status }
+
+// Focus returns the current focus.
+func (a *App) Focus() Focus { return a.focus }
+
+// Scroll returns the transcript scroll offset.
+func (a *App) Scroll() int { return a.scroll }
+
+// SearchQuery returns the active search text.
+func (a *App) SearchQuery() string { return a.searchQuery }
+
+// SearchTotal returns the match count.
+func (a *App) SearchTotal() int { return a.searchTotal }
+
+// APIKeyBuf returns the masked-entry buffer.
+func (a *App) APIKeyBuf() string { return a.apiKeyBuf }
+
+// ModelsLoading reports an in-flight model fetch.
+func (a *App) ModelsLoading() bool { return a.modelsLoading }
+
+// ModelChoices returns the model list for the drafted provider: the live list
+// when we have one for it, else the built-in fallback. Never empty.
+func (a *App) ModelChoices(p ProviderID) []string {
+	if a.liveProvider == p && len(a.liveModels) > 0 {
+		return a.liveModels
+	}
+	return p.BuiltinModels()
+}
+
+// CurrentProvider is the provider in use.
+func (a *App) CurrentProvider() ProviderID {
+	// Any runtime that can report a target is the source of truth; the
+	// offline placeholder reports Offline. Using the interface (rather than a
+	// concrete type list) keeps the app free of test-only runtimes.
+	if t, ok := a.runtime.(interface{ Target() LiveTarget }); ok {
+		return t.Target().Preset
+	}
+	return Offline
+}
+
+// SetModels applies a fetched model list and opens the picker on Model.
+func (a *App) SetModels(p ProviderID, models []string, fetchErr error) {
+	infos := make([]ModelInfo, 0, len(models))
+	for _, m := range models {
+		infos = append(infos, ModelInfo{ID: m})
+	}
+	a.SetModelInfo(p, infos, fetchErr)
+}
+
+// SetModelInfo applies a fetched list and the context windows the provider
+// reported with it. The windows are what make the context meter honest for a
+// model whose family name is not enough (OpenRouter reports 1M for models the
+// id table would call 128k).
+func (a *App) SetModelInfo(p ProviderID, infos []ModelInfo, fetchErr error) {
+	a.modelsLoading = false
+	models := make([]string, 0, len(infos))
+	windows := map[string]int{}
+	for _, m := range infos {
+		if m.ID == "" {
+			continue
+		}
+		models = append(models, m.ID)
+		if m.Context > 0 {
+			windows[modelKey(p, m.ID)] = m.Context
+		}
+	}
+	if fetchErr != nil {
+		a.status = fetchErr.Error() + " — showing built-in models"
+		a.liveModels = nil
+		a.liveProvider = ""
+		a.openPickerOn(1)
+		return
+	}
+	if len(models) == 0 {
+		a.status = p.Label() + " returned no models"
+		a.liveModels = nil
+		a.liveProvider = ""
+	} else {
+		a.liveProvider = p
+		a.liveModels = models
+		a.status = fmt.Sprintf("%d models fetched from %s", len(models), p.Label())
+	}
+	if a.modelContexts == nil {
+		a.modelContexts = map[string]int{}
+	}
+	for k, v := range windows {
+		a.modelContexts[k] = v
+	}
+	if rt, ok := a.runtime.(*LiveRuntime); ok {
+		rt.SetContextWindows(windows)
+	}
+	a.openPickerOn(1)
+}
+
+// openPickerOn moves focus to an already-open picker section without
+// re-seeding it. Model lists arrive asynchronously, and re-seeding here threw
+// away whatever provider the cursor was on the moment the fetch landed.
+func (a *App) openPickerOn(section int) {
+	a.pickerSection = section
+	a.focus = FocusModelPicker
+}
+
+// openPicker seeds the picker from the live runtime and focuses it. This is
+// only for opening the picker fresh, never for reacting to async results.
+func (a *App) openPicker() {
+	presets := a.availableProviders()
+	a.pickerPreset = a.CurrentProvider()
+	if a.pickerPreset == Mock || a.pickerPreset == Offline || len(presets) == 0 {
+		if len(presets) > 0 {
+			a.pickerPreset = presets[0]
+		}
+	}
+	a.pickerIdx[0] = 0
+	for i, p := range presets {
+		if p == a.pickerPreset {
+			a.pickerIdx[0] = i
+			break
+		}
+	}
+	a.pickerIdx[1] = 0
+	if m := a.runtimeLabel(); m != "" {
+		for i, c := range a.ModelChoices(a.pickerPreset) {
+			if c == m {
+				a.pickerIdx[1] = i
+				break
+			}
+		}
+	}
+	// The effort cursor must start on the effort that is actually running,
+	// not on whatever row the last picker visit left behind.
+	a.pickerIdx[2] = 0
+	for i, e := range AllEfforts {
+		if e == a.Effort() {
+			a.pickerIdx[2] = i
+			break
+		}
+	}
+	a.pickerSection = 0
+	a.focus = FocusModelPicker
+}
+
+func (a *App) runtimeLabel() string {
+	if l, ok := a.runtime.(*LiveRuntime); ok {
+		return l.Target().Model
+	}
+	return ""
+}
+
+// PickerDraft returns the (provider, model, effort) currently selected.
+func (a *App) PickerDraft() (ProviderID, string, Effort) {
+	presets := a.availableProviders()
+	if len(presets) == 0 {
+		return Offline, "", AllEfforts[a.pickerIdx[2]%len(AllEfforts)]
+	}
+	// The drafted provider is tracked by id, not by row: the list reorders
+	// (the running provider is promoted to the front), so a stored row
+	// number can point at a different provider after an apply.
+	preset := a.pickerPreset
+	if preset == Mock || preset == Offline {
+		preset = presets[0]
+	} else {
+		found := false
+		for _, p := range presets {
+			if p == preset {
+				found = true
+				break
+			}
+		}
+		if !found {
+			preset = presets[0]
+		}
+	}
+	a.pickerPreset = preset
+	a.pickerIdx[0] = 0
+	for i, p := range presets {
+		if p == preset {
+			a.pickerIdx[0] = i
+			break
+		}
+	}
+	models := a.ModelChoices(preset)
+	model := ""
+	if len(models) > 0 {
+		model = models[a.clampModelIdx(preset, models)]
+	}
+	effort := AllEfforts[a.pickerIdx[2]%len(AllEfforts)]
+	return preset, model, effort
+}
+
+// clampModelIdx keeps the model cursor inside the list it is actually
+// pointing at. The index is seeded from one provider and then read against
+// another, whose built-in and live lists differ in length, so without this
+// the highlight silently lands on the wrong model.
+func (a *App) clampModelIdx(preset ProviderID, models []string) int {
+	if len(models) == 0 {
+		return 0
+	}
+	return a.pickerIdx[1] % len(models)
+}
+
+// pickerProviderChanged re-anchors the model cursor when the provider section
+// moves, and asks the host for that provider's live list.
+func (a *App) pickerProviderChanged() []Command {
+	preset, _, _ := a.PickerDraft()
+	a.pickerIdx[1] = 0
+	if preset == Mock || preset == Offline {
+		a.modelsLoading = false
+		return nil
+	}
+	a.modelsLoading = true
+	return []Command{{Kind: EffectFetchModels, Provider: preset}}
+}
+
+// availableProviders lists the providers the picker can show. The running
+// provider is always first, then every preset in menu order. Choosing one
+// without a key is not a dead end: applying it opens the key prompt. Mock is
+// never offered — it is a test fixture, not a product choice — and Offline is
+// the empty state rather than a destination.
+func (a *App) availableProviders() []ProviderID {
+	cur := a.CurrentProvider()
+	out := make([]ProviderID, 0, len(AllProviders)+1)
+	if cur != Mock && cur != Offline {
+		out = append(out, cur)
+	}
+	for _, p := range AllProviders {
+		if p == cur {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func (a *App) hasKey(p ProviderID) bool {
+	return LoadAllKeys()[p] != ""
+}
+
+// PickerSection returns which picker section has focus.
+func (a *App) PickerSection() int { return a.pickerSection }
+
+// PickerIndex returns the highlighted row in a section.
+func (a *App) PickerIndex(section int) int {
+	if section == 0 {
+		for i, p := range a.availableProviders() {
+			if p == a.pickerPreset {
+				return i
+			}
+		}
+		return 0
+	}
+	return a.pickerIdx[section]
+}
+
+// PickerLen is the number of rows in a section.
+func (a *App) PickerLen(section int) int {
+	switch section {
+	case 0:
+		return len(a.availableProviders())
+	case 1:
+		preset, _, _ := a.PickerDraft()
+		return len(a.ModelChoices(preset))
+	default:
+		return len(AllEfforts)
+	}
+}
+
+// PickerReady reports whether the drafted provider is usable right now.
+func (a *App) PickerReady() bool {
+	preset, _, _ := a.PickerDraft()
+	return !preset.NeedsKey() || a.hasKey(preset)
+}
+
+// ApplyPicker commits the picker selection and returns the effects to run.
+func (a *App) ApplyPicker() []Command {
+	preset, model, effort := a.PickerDraft()
+	a.setEffort(effort)
+	if preset.NeedsKey() && !a.hasKey(preset) {
+		a.apiKeyFor = preset
+		a.apiKeyBuf = ""
+		a.focus = FocusAPIKey
+		a.status = "Paste your " + preset.Label() + " key and press Enter"
+		return nil
+	}
+	if live, ok := a.runtime.(*LiveRuntime); ok {
+		live.RefreshKeys(LoadAllKeys())
+		if err := live.SetTarget(preset, model); err != nil {
+			a.status = "Could not switch runtime: " + err.Error()
+			return nil
+		}
+		a.focus = FocusComposer
+		a.status = fmt.Sprintf("Runtime: %s:%s · effort %s", preset.Label(), model, effort.Label())
+		return nil
+	}
+	ws := a.workspace
+	rt, err := NewLiveRuntime(LoadAllKeys(), preset, model, effort, ws)
+	if err != nil {
+		a.status = "Could not go live: " + err.Error()
+		return nil
+	}
+	a.SetRuntime(rt)
+	a.focus = FocusComposer
+	a.status = fmt.Sprintf("Runtime: %s:%s · effort %s", preset.Label(), model, effort.Label())
+	return []Command{{Kind: EffectShutdown}}
+}
+
+func (a *App) setEffort(e Effort) {
+	if r, ok := a.runtime.(interface{ SetEffort(Effort) }); ok {
+		r.SetEffort(e)
+	}
+}
+
+// Effort is the current reasoning effort, read from the runtime.
+func (a *App) Effort() Effort {
+	if t, ok := a.runtime.(interface{ Target() LiveTarget }); ok {
+		return t.Target().Effort
+	}
+	return EffortMedium
+}
+
+func (a *App) pushSystem(text string) {
+	if s := a.mgr.ActiveSession(); s != nil {
+		s.PushEntry(TranscriptEntry{Kind: EntrySystem, Text: text})
+	}
+	a.scroll = 0
+}
+
+// PushSystem exposes system rows to the host loop.
+func (a *App) PushSystem(text string) { a.pushSystem(text) }
+
+// ApplyEvent folds a runtime event into the transcript and returns effects.
+func (a *App) ApplyEvent(e Event) []Command {
+	s := a.mgr.Session(e.SessionID)
+	if s == nil {
+		return nil
+	}
+	switch e.Kind {
+	case EvRunStarted:
+		s.ActiveTask = e.TaskID
+		s.Status = StatusRunning
+	case EvAssistantDelta:
+		// Merge into the last assistant row so a streamed reply reads as one
+		// block instead of a column of fragments.
+		if n := len(s.Transcript); n > 0 && s.Transcript[n-1].Kind == EntryAssistant &&
+			s.Transcript[n-1].Simulated == e.Simulated {
+			s.Transcript[n-1].Text += e.Text
+		} else {
+			s.PushEntry(TranscriptEntry{Kind: EntryAssistant, Text: e.Text, Simulated: e.Simulated})
+		}
+	case EvToolProposed, EvToolStarted, EvApprovalRequired:
+		if e.Kind == EvApprovalRequired {
+			if e.Tool == "questionnaire" {
+				// The agent is asking a question, not asking for a tool.
+				s.PendingQuestion = &PendingQuestion{
+					CallID:    e.CallID,
+					Questions: e.Args["questions"],
+				}
+				s.Status = StatusNeedsInput
+				return nil
+			}
+			s.PendingApprovals = append(s.PendingApprovals,
+				PendingApproval{CallID: e.CallID, Tool: e.Tool, Reason: e.Reason, Args: e.Args})
+			s.Status = StatusNeedsInput
+			if a.policy.Allows(e.Tool, e.Args) {
+				// The policy says this call may run. Say so in the
+				// transcript: a call that ran without the operator is
+				// exactly the thing that must not be invisible.
+				s.PendingApprovals = s.PendingApprovals[:len(s.PendingApprovals)-1]
+				s.Status = StatusRunning
+				s.PushEntry(TranscriptEntry{Kind: EntrySystem,
+					Text: "auto-approved (" + a.policy.Mode.Label() + "): " + e.Tool + " — " + e.Reason})
+				return []Command{{Kind: EffectApprove, CallID: e.CallID}}
+			}
+		}
+	case EvToolOutput:
+		s.PushEntry(TranscriptEntry{Kind: EntryTool, Tool: e.Tool, Text: clipTranscriptText(e.Text),
+			Simulated: e.Simulated, Success: true})
+	case EvToolFinished:
+		s.PendingApprovals = removeApproval(s.PendingApprovals, e.CallID)
+		s.PushEntry(TranscriptEntry{Kind: EntryTool, Tool: e.Tool, Summary: e.Summary, Success: e.Success})
+		s.Record = append(s.Record, ToolRecord{Tool: e.Tool, Summary: e.Summary, Success: e.Success})
+		if s.ActiveTask != "" && s.Status == StatusNeedsInput {
+			s.Status = StatusRunning
+		}
+	case EvRunFinished:
+		s.ActiveTask = ""
+		s.Status = StatusComplete
+		s.Spent = a.usage(s.ID)
+		// Keep the conversation on disk, so /resume can pick it up later.
+		//
+		// This must run on the guarded goroutine: ApplyEvent already holds the
+		// host guard, while the window polls Snapshot from another. Saving in
+		// a goroutine walked the same transcript the poll was reading, which
+		// is a data race and could take the whole process down right after a
+		// message was sent.
+		_ = SaveSessions(a.mgr)
+	case EvRunNotice:
+		s.PushEntry(TranscriptEntry{Kind: EntrySystem, Text: e.Text})
+	case EvRunFailed:
+		s.ActiveTask = ""
+		s.Status = StatusFailed
+		s.PushEntry(TranscriptEntry{Kind: EntrySystem, Text: e.Text})
+	}
+	if s == a.mgr.ActiveSession() {
+		a.scroll = 0
+		a.refreshSearch()
+	}
+	return nil
+}
+
+func removeApproval(list []PendingApproval, callID string) []PendingApproval {
+	for i, p := range list {
+		if p.CallID == callID {
+			return append(list[:i:i], list[i+1:]...)
+		}
+	}
+	return list
+}
+
+// MaxTranscriptToolText is how much of a tool's output the transcript keeps.
+//
+// The model gets the whole thing; the window only needs enough to recognise
+// it. A 2000-line read repeated in every poll is what made the app feel
+// laggy, and the transcript is not a place for a whole file.
+const MaxTranscriptToolText = 4000
+
+// clipTranscriptText shortens a tool's output for the transcript.
+func clipTranscriptText(s string) string {
+	r := []rune(s)
+	if len(r) <= MaxTranscriptToolText {
+		return s
+	}
+	return string(r[:MaxTranscriptToolText]) +
+		fmt.Sprintf("\n… (truncated — %d characters in all)", len(r))
+}

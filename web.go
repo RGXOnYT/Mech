@@ -1,0 +1,252 @@
+package mech
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// This file holds the tools that go out to the web: a search and a fetch.
+//
+// Both are reads, so the approval policy treats them as safe. The fetch is
+// bounded in size and time, and the search is a plain HTML endpoint — no key,
+// no account, nothing to sign up for.
+
+// MaxFetchBytes is how much of a page a fetch keeps.
+const MaxFetchBytes = 256 << 10
+
+// FetchTimeout is how long a fetch may take.
+const FetchTimeout = 30 * time.Second
+
+// webClient is the client the web tools use.
+var webClient = &http.Client{Timeout: FetchTimeout}
+
+// FetchURLs fetches one or more pages and returns their readable text.
+func FetchURLs(urls []string) (string, error) {
+	if len(urls) == 0 {
+		return "", fmt.Errorf("no urls to fetch")
+	}
+	var b strings.Builder
+	for _, raw := range urls {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		body, err := fetchOne(raw)
+		fmt.Fprintf(&b, "--- %s ---\n", raw)
+		if err != nil {
+			fmt.Fprintf(&b, "error: %v\n", err)
+			continue
+		}
+		b.WriteString(body)
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n"), nil
+}
+
+// fetchOne fetches a page and flattens it to text.
+func fetchOne(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("only http and https links can be fetched")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), FetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "MechGo/1.0 (+https://github.com/mech)")
+	resp, err := webClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw2, err := io.ReadAll(io.LimitReader(resp.Body, MaxFetchBytes))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return htmlToText(string(raw2)), nil
+}
+
+// htmlToText flattens a page to readable text: the script and style blocks
+// go, the tags become line breaks, and the entities are decoded.
+func htmlToText(page string) string {
+	var b strings.Builder
+	skip := false
+	for i := 0; i < len(page); {
+		lt := strings.IndexByte(page[i:], '<')
+		if lt < 0 {
+			b.WriteString(page[i:])
+			break
+		}
+		b.WriteString(page[i : i+lt])
+		tag := page[i+lt:]
+		end := strings.IndexByte(tag, '>')
+		if end < 0 {
+			break
+		}
+		name := strings.ToLower(strings.TrimSpace(tag[1:end]))
+		switch {
+		case strings.HasPrefix(name, "script"), strings.HasPrefix(name, "style"),
+			strings.HasPrefix(name, "head"), strings.HasPrefix(name, "svg"):
+			skip = true
+		case strings.HasPrefix(name, "/script"), strings.HasPrefix(name, "/style"),
+			strings.HasPrefix(name, "/head"), strings.HasPrefix(name, "/svg"):
+			skip = false
+		case !skip && (strings.HasPrefix(name, "p") || strings.HasPrefix(name, "br") ||
+			strings.HasPrefix(name, "div") || strings.HasPrefix(name, "li") ||
+			strings.HasPrefix(name, "h") || strings.HasPrefix(name, "tr")):
+			b.WriteString("\n")
+		}
+		i += lt + end + 1
+	}
+	text := b.String()
+	text = strings.ReplaceAll(text, "&nbsp;", " ")
+	text = strings.ReplaceAll(text, "&amp;", "&")
+	text = strings.ReplaceAll(text, "&lt;", "<")
+	text = strings.ReplaceAll(text, "&gt;", ">")
+	text = strings.ReplaceAll(text, "&quot;", "\"")
+	text = strings.ReplaceAll(text, "&#39;", "'")
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		out = append(out, l)
+		if len(out) >= 400 {
+			break
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// WebSearch searches the web and returns the results as a list.
+//
+// It uses DuckDuckGo's HTML endpoint: no key, no account, and the answers
+// come back as title, link and a snippet.
+func WebSearch(query string) (string, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return "", fmt.Errorf("empty search")
+	}
+	endpoint := "https://html.duckduckgo.com/html/?q=" + url.QueryEscape(query)
+	ctx, cancel := context.WithTimeout(context.Background(), FetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MechGo/1.0")
+	resp, err := webClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxFetchBytes))
+	if err != nil {
+		return "", err
+	}
+	results := parseSearchResults(string(raw))
+	if len(results) == 0 {
+		return fmt.Sprintf("no results for %q", query), nil
+	}
+	var b strings.Builder
+	for i, r := range results {
+		fmt.Fprintf(&b, "%d. %s\n   %s\n   %s\n", i+1, r.title, r.link, r.snippet)
+	}
+	return strings.TrimRight(b.String(), "\n"), nil
+}
+
+// searchResult is one hit.
+type searchResult struct {
+	title   string
+	link    string
+	snippet string
+}
+
+// parseSearchResults pulls the results out of the search engine's HTML.
+func parseSearchResults(page string) []searchResult {
+	var out []searchResult
+	parts := strings.Split(page, `class="result__a"`)
+	for _, part := range parts[1:] {
+		if len(out) >= 10 {
+			break
+		}
+		r := searchResult{}
+		// The link: the first href in the part.
+		if h := strings.Index(part, `href="`); h >= 0 {
+			rest := part[h+6:]
+			if end := strings.Index(rest, `"`); end > 0 {
+				r.link = htmlUnescape(rest[:end])
+			}
+		}
+		// The title: the text after the link's closing tag.
+		if g := strings.Index(part, `>`); g >= 0 {
+			rest := part[g+1:]
+			if e := strings.Index(rest, "</a>"); e >= 0 {
+				r.title = strings.TrimSpace(htmlUnescape(stripTags(rest[:e])))
+			}
+		}
+		// The snippet: the next result__snippet block.
+		if s := strings.Index(part, `class="result__snippet"`); s >= 0 {
+			rest := part[s:]
+			if g := strings.Index(rest, `>`); g >= 0 {
+				rest = rest[g+1:]
+				if e := strings.Index(rest, "</a>"); e >= 0 {
+					r.snippet = strings.TrimSpace(htmlUnescape(stripTags(rest[:e])))
+				}
+			}
+		}
+		if r.title == "" && r.link == "" {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// stripTags removes the tags from a fragment of HTML.
+func stripTags(s string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range s {
+		switch r {
+		case '<':
+			depth++
+		case '>':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 {
+				b.WriteRune(r)
+			}
+		}
+	}
+	return b.String()
+}
+
+// htmlUnescape decodes the entities a search result carries.
+func htmlUnescape(s string) string {
+	s = strings.ReplaceAll(s, "&amp;", "&")
+	s = strings.ReplaceAll(s, "&lt;", "<")
+	s = strings.ReplaceAll(s, "&gt;", ">")
+	s = strings.ReplaceAll(s, "&quot;", "\"")
+	s = strings.ReplaceAll(s, "&#x27;", "'")
+	s = strings.ReplaceAll(s, "&#39;", "'")
+	s = strings.ReplaceAll(s, "&nbsp;", " ")
+	return s
+}
