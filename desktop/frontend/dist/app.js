@@ -885,6 +885,7 @@
       setText('#speedLabel', r.label + (r.simulated ? ' · SIMULATED' : '') +
         (r.outTokens ? ' · ' + r.outTokens + ' tokens out' : ''));
     }
+    if (!r && S.status) setText('#speedLabel', S.status);
     var go = $('#speedGo');
     if (go) {
       go.disabled = !!(r && r.running);

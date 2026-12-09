@@ -11,8 +11,9 @@ import (
 // test. Package var, not env: no cross-test race.
 func useTempStore(t *testing.T) string {
 	t.Helper()
+	old := localAppDataOverride
 	localAppDataOverride = t.TempDir()
-	t.Cleanup(func() { localAppDataOverride = "" })
+	t.Cleanup(func() { localAppDataOverride = old })
 	return localAppDataOverride
 }
 

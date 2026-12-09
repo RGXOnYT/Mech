@@ -660,6 +660,7 @@ func (a *App) ApplyPicker() []Command {
 			a.status = "Could not switch runtime: " + err.Error()
 			return nil
 		}
+		a.rememberTarget()
 		a.focus = FocusComposer
 		a.status = fmt.Sprintf("Runtime: %s:%s · effort %s", preset.Label(), model, effort.Label())
 		return nil
@@ -671,15 +672,37 @@ func (a *App) ApplyPicker() []Command {
 		return nil
 	}
 	a.SetRuntime(rt)
+	a.rememberTarget()
 	a.focus = FocusComposer
 	a.status = fmt.Sprintf("Runtime: %s:%s · effort %s", preset.Label(), model, effort.Label())
 	return []Command{{Kind: EffectShutdown}}
+}
+
+// rememberTarget persists the currently selected provider/model/effort so
+// the next launch boots on the same target (Hermes-style model config).
+// Mock and offline targets are not selections a live session made, so they
+// are never saved — a test run cannot clobber the operator's real choice.
+func (a *App) rememberTarget() {
+	t, ok := a.runtime.(interface{ Target() LiveTarget })
+	if !ok {
+		return
+	}
+	tgt := t.Target()
+	if _, ok := ParseProvider(string(tgt.Preset)); !ok {
+		return
+	}
+	_ = UpdateSettings(func(s *Settings) {
+		s.Provider = string(tgt.Preset)
+		s.Model = tgt.Model
+		s.Effort = effortID(tgt.Effort)
+	})
 }
 
 func (a *App) setEffort(e Effort) {
 	if r, ok := a.runtime.(interface{ SetEffort(Effort) }); ok {
 		r.SetEffort(e)
 	}
+	a.rememberTarget()
 }
 
 // Effort is the current reasoning effort, read from the runtime.
@@ -706,7 +729,7 @@ func (a *App) ApplyEvent(e Event) []Command {
 	if s == nil {
 		return nil
 	}
-	a.benchEvent(e)
+	benchCmds := a.benchEvent(e)
 	switch e.Kind {
 	case EvRunStarted:
 		s.ActiveTask = e.TaskID
@@ -778,7 +801,7 @@ func (a *App) ApplyEvent(e Event) []Command {
 		a.scroll = 0
 		a.refreshSearch()
 	}
-	return nil
+	return benchCmds
 }
 
 func removeApproval(list []PendingApproval, callID string) []PendingApproval {

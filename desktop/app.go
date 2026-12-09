@@ -86,7 +86,7 @@ func (a *App) boot() {
 		saved.Workspace = dir
 	}
 	keys := mech.LoadAllKeys()
-	rt, note := mech.PickRuntime(keys, "", "", ws)
+	rt, note := mech.PickRuntime(keys, saved.Provider, saved.Model, ws)
 	if rt == nil {
 		rt = mech.NewOfflineRuntime()
 		note = "No provider connected: " + note
@@ -95,6 +95,10 @@ func (a *App) boot() {
 	// The saved look, sound, compression and skills belong to the app before
 	// the first snapshot is served.
 	app.ApplySettings(saved)
+	// Restore the effort last chosen alongside the saved provider/model.
+	if e, ok := mech.EffortByID(saved.Effort); ok {
+		app.SetEffortLevel(e)
+	}
 	// Reopen the tabs the previous window left behind. This is why every tab
 	// change saves the workbench: a crash or a normal quit both land here.
 	app.RestoreWorkbench()

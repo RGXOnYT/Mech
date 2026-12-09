@@ -570,6 +570,7 @@ func (a *App) cmdModelDirect(args []string) []Command {
 			a.status = "Could not switch runtime: " + err.Error()
 			return nil
 		}
+		a.rememberTarget()
 		a.focus = FocusComposer
 		a.status = "Runtime: " + preset.Label() + ":" + model
 		return nil
@@ -581,6 +582,7 @@ func (a *App) cmdModelDirect(args []string) []Command {
 		return nil
 	}
 	a.SetRuntime(rt)
+	a.rememberTarget()
 	a.focus = FocusComposer
 	a.status = "Runtime: " + preset.Label() + ":" + model
 	return []Command{{Kind: EffectShutdown}}
@@ -629,6 +631,7 @@ func (a *App) saveAPIKey() []Command {
 		return nil
 	}
 	a.SetRuntime(rt)
+	a.rememberTarget()
 	a.status = fmt.Sprintf("Connected: %s · %s", preset.Label(), preset.DefaultModel())
 	if savedErr != nil {
 		a.status += " (key NOT saved: " + savedErr.Error() + ")"

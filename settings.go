@@ -52,6 +52,13 @@ type Settings struct {
 	// Skills are the operator's own ways of working. The built-ins are not
 	// stored here; they ship with the app.
 	Skills []Skill `json:"skills,omitempty"`
+
+	// Last-selected runtime target (provider/model/effort ids), restored at
+	// boot — the way Hermes restores its model config. Empty means the
+	// app's fallback pick in PickRuntime.
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
 }
 
 // CompressionSettings is the subset of Settings the runtime needs. Keeping it
@@ -139,6 +146,15 @@ func (s Settings) normalized() Settings {
 			kept = append(kept, sk)
 		}
 		s.Skills = kept
+	}
+	// A saved runtime target that no longer parses is dropped, not booted:
+	// an unknown provider must fall back to the default pick, not fail.
+	if _, ok := ParseProvider(s.Provider); !ok {
+		s.Provider = ""
+	}
+	s.Model = strings.TrimSpace(s.Model)
+	if _, ok := EffortByID(s.Effort); !ok {
+		s.Effort = ""
 	}
 	return s
 }

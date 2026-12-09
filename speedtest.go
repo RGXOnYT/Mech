@@ -7,18 +7,26 @@ import (
 
 // ── Speed test: Ookla, but tok/s ────────────────────────────────────────────
 //
-// The famous speedtest.net gauge, pointed at the connected model instead of
-// the Wi-Fi. One ASK-mode run (no tools) with a prompt built to produce a long
-// stream, timed where the deltas land:
+// The famous speedtest.net gauge, pointed at the currently selected model
+// instead of the Wi-Fi. Two ASK-mode runs (no tools), timed where the deltas
+// land in ApplyEvent:
 //
-//	ping     → TTFT: run start → first token
-//	download → generation tok/s: first token → finish
-//	upload   → prefill tok/s: prompt tokens / TTFT
+//	ping     → a tiny request's round trip ("Reply with exactly: ok")
+//	download → generation tok/s over the whole long run
+//	upload   → prompt (prefill) tok/s over that same run
+//
+// Mech's wire layer does not stream — a reply arrives as one delta when it is
+// complete — so a true time-to-first-token cannot be measured, and dividing
+// by the first→last delta gap would spike to nonsense. The tiny ping request
+// is the honest latency proxy available, and tok/s is measured over the
+// run's full elapsed time, the way Ookla averages over the transfer.
 //
 // Measured inside ApplyEvent, not on a second Subscribe(): every runtime
 // hands out the same single event channel, so a second reader would steal
 // events from the host pump and blank the transcript. The app already sees
-// every delta; timing them there costs nothing and steals nothing.
+// every delta; timing them there costs nothing and steals nothing. The run
+// always uses whatever runtime/target is currently selected — the same one
+// the composer would talk to.
 
 // SpeedResult is the last (or live) speed-test reading, shipped to the GUI.
 type SpeedResult struct {
@@ -34,59 +42,95 @@ type SpeedResult struct {
 	Simulated       bool   `json:"simulated"`
 }
 
-// speedPrompt asks for a long, steady stream with no tool detours.
+// pingPrompt is the tiny round-trip request. speedPrompt asks for a long,
+// steady stream with no tool detours.
+const pingPrompt = "Reply with exactly: ok"
+
 const speedPrompt = "Write a 300-word story about a robot learning to cook. " +
 	"Plain prose only, no headings, no lists, no tools."
 
 type benchState struct {
 	active    bool
+	phase     int // 1 = ping (tiny round trip), 2 = download (long run)
 	sessionID string
 	taskID    string
-	started   time.Time
-	first     time.Time
+	started   time.Time // current phase's start
+	pingMs    int
 	outRunes  int
-	inTokens  int
+	inTokens  int // phase-2 prompt tokens
 	simulated bool
 }
 
 func estTokens(text string) int { return len([]rune(text)) / 4 }
 
-// cmdSpeedTest starts one benchmark run in the named session.
+// targetLabel names the currently selected target as "Provider:model".
+func (a *App) targetLabel() string {
+	if t, ok := a.runtime.(interface{ Target() LiveTarget }); ok {
+		tgt := t.Target()
+		if tgt.Model != "" {
+			return tgt.Preset.Label() + ":" + tgt.Model
+		}
+		return tgt.Preset.Label()
+	}
+	return a.runtimeLabel()
+}
+
+// cmdSpeedTest starts the ping phase of a benchmark in the named session.
 func (a *App) cmdSpeedTest(sessionID string) []Command {
 	s := a.mgr.Session(sessionID)
 	if s == nil {
 		return nil
 	}
 	if _, offline := a.runtime.(*OfflineRuntime); offline {
-		a.status = "No provider connected — /connect first, then /speedtest"
+		msg := "⚡ Speed test needs a connected model — pick one (/connect or the model picker), then GO again"
+		a.status = msg
+		s.PushEntry(TranscriptEntry{Kind: EntrySystem, Text: msg})
 		return nil
 	}
 	if s.Status == StatusRunning || s.Status == StatusNeedsInput || s.ActiveTask != "" {
 		a.status = "A run is already active — stop it before a speed test"
 		return nil
 	}
+	// Same cooldown precheck as submit(): a run refused here would never
+	// emit an event, leaving the bench (and the gauge) stuck on TESTING.
+	if c, ok := a.runtime.(interface {
+		Cooldown() (time.Duration, string)
+	}); ok {
+		if left, why := c.Cooldown(); left > 0 {
+			msg := fmt.Sprintf("%s is rate limiting this key — try again in %s",
+				a.CurrentProvider().Label(), waitLabel(left))
+			if why != "" {
+				msg += ": " + why
+			}
+			a.status = msg
+			s.PushEntry(TranscriptEntry{Kind: EntrySystem, Text: "⚡ Speed test: " + msg})
+			return nil
+		}
+	}
 	a.bench = benchState{
 		active:    true,
+		phase:     1,
 		sessionID: s.ID,
 		started:   time.Now(),
 		inTokens:  estTokens(speedPrompt),
 	}
 	a.speed = &SpeedResult{
 		Running:  true,
-		Label:    a.runtimeLabel(),
+		Label:    a.targetLabel(),
 		InTokens: a.bench.inTokens,
 	}
 	s.PushEntry(TranscriptEntry{Kind: EntrySystem,
 		Text: "⚡ Speed test running — measuring " + a.speed.Label + " (ping · download · upload)…"})
-	return []Command{{Kind: EffectStartRun, Session: s.ID, Prompt: speedPrompt, Mode: ModeAsk}}
+	return []Command{{Kind: EffectStartRun, Session: s.ID, Prompt: pingPrompt, Mode: ModeAsk}}
 }
 
-// benchEvent folds one runtime event into the live reading. Called from
-// ApplyEvent for every event; a no-op unless a speed test is running.
-func (a *App) benchEvent(e Event) {
+// benchEvent folds one runtime event into the live reading and returns any
+// follow-up command (the phase-2 start). Called from ApplyEvent for every
+// event; a no-op unless a speed test is running.
+func (a *App) benchEvent(e Event) []Command {
 	b := &a.bench
 	if !b.active {
-		return
+		return nil
 	}
 	switch e.Kind {
 	case EvRunStarted:
@@ -96,18 +140,27 @@ func (a *App) benchEvent(e Event) {
 		}
 	case EvAssistantDelta:
 		if b.taskID != "" && e.TaskID != b.taskID {
-			return
-		}
-		now := time.Now()
-		if b.first.IsZero() {
-			b.first = now
+			return nil
 		}
 		b.outRunes += len([]rune(e.Text))
 		b.simulated = e.Simulated
-		a.updateSpeed(now)
+		a.updateSpeed(time.Now())
 	case EvRunFinished:
 		if b.taskID != "" && e.TaskID != b.taskID {
-			return
+			return nil
+		}
+		if b.phase == 1 {
+			// Ping done: its round trip is the latency reading. Chain the
+			// long download run immediately, in the same session.
+			b.pingMs = int(time.Since(b.started).Milliseconds())
+			if a.speed != nil {
+				a.speed.TTFTMs = b.pingMs
+			}
+			b.phase = 2
+			b.taskID = ""
+			b.started = time.Now()
+			b.outRunes = 0
+			return []Command{{Kind: EffectStartRun, Session: b.sessionID, Prompt: speedPrompt, Mode: ModeAsk}}
 		}
 		a.updateSpeed(time.Now())
 		if a.speed != nil {
@@ -120,7 +173,7 @@ func (a *App) benchEvent(e Event) {
 		}
 	case EvRunFailed:
 		if b.taskID != "" && e.TaskID != b.taskID {
-			return
+			return nil
 		}
 		b.active = false
 		if a.speed != nil {
@@ -130,6 +183,7 @@ func (a *App) benchEvent(e Event) {
 			s.PushEntry(TranscriptEntry{Kind: EntrySystem, Text: "⚡ Speed test failed: " + e.Text})
 		}
 	}
+	return nil
 }
 
 func (a *App) updateSpeed(now time.Time) {
@@ -137,26 +191,19 @@ func (a *App) updateSpeed(now time.Time) {
 	if r == nil {
 		return
 	}
-	out := b.outRunes / 4
-	r.OutTokens = out
+	r.OutTokens = b.outRunes / 4
 	r.Simulated = b.simulated
-	r.Label = a.runtimeLabel()
+	r.Label = a.targetLabel()
+	if b.pingMs > 0 {
+		r.TTFTMs = b.pingMs
+	}
 	r.ElapsedMs = int(now.Sub(b.started).Milliseconds())
-	genStart := b.first
-	if genStart.IsZero() {
-		genStart = b.started
+	if b.phase < 2 {
+		return // tok/s is only meaningful on the long run
 	}
-	if !b.first.IsZero() {
-		r.TTFTMs = int(b.first.Sub(b.started).Milliseconds())
-	}
-	// ponytail: generation tok/s from the first token. A provider that
-	// delivers one chunk spikes this; switch the denominator to the total
-	// elapsed time if that ever matters more than the classic number.
-	if genSec := now.Sub(genStart).Seconds(); genSec > 0 {
-		r.TokPerSec = int(float64(out) / genSec)
-	}
-	if r.TTFTMs > 0 {
-		r.UploadTokPerSec = int(float64(b.inTokens) / (float64(r.TTFTMs) / 1000))
+	if sec := now.Sub(b.started).Seconds(); sec > 0 {
+		r.TokPerSec = int(float64(r.OutTokens) / sec)
+		r.UploadTokPerSec = int(float64(b.inTokens) / sec)
 	}
 }
 

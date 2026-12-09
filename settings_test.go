@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "mech-test-settings")
+	if err != nil {
+		os.Exit(1)
+	}
+	// Hermetic settings for the whole test binary: selection-saving code
+	// (picker apply, /model, /effort) writes settings.json, and without
+	// this a test run overwrites the operator's real saved model.
+	localAppDataOverride = dir
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 // The workspace is the one setting the app must remember: opening somewhere
 // else every morning is the bug these tests pin down.
 
