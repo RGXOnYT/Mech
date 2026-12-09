@@ -49,7 +49,7 @@ type SpeedResult struct {
 // immediately and cheaply, which is all a tok/s measurement needs.
 const pingPrompt = "Reply with exactly: ok"
 
-const speedPrompt = "Count from 1 to 200, one number per line, nothing else. No explanations, no preamble."
+const speedPrompt = "Count from 1 to 1000, one number per line, nothing else. No explanations, no preamble."
 
 type benchState struct {
 	active    bool
