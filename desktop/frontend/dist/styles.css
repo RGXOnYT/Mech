@@ -2344,7 +2344,8 @@ body[data-overlay="rename"]    #ovRename,
 body[data-overlay="settings"]  #ovSettings,
 body[data-overlay="skills"]    #ovSkills,
 body[data-overlay="sessions"]  #ovSessions,
-body[data-overlay="setup"]     #ovSetup {
+body[data-overlay="setup"]     #ovSetup,
+body[data-overlay="speed"]     #ovSpeed {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
@@ -2357,7 +2358,8 @@ body[data-overlay="rename"]    #ovRename .panel,
 body[data-overlay="settings"]  #ovSettings .panel,
 body[data-overlay="skills"]    #ovSkills .panel,
 body[data-overlay="sessions"]  #ovSessions .panel,
-body[data-overlay="setup"]     #ovSetup .panel { transform: none; }
+body[data-overlay="setup"]     #ovSetup .panel,
+body[data-overlay="speed"]     #ovSpeed .panel { transform: none; }
 
 .picker__foot { justify-content: space-between; gap: var(--sp-4); }
 .picker__foot .btn { flex: none; }

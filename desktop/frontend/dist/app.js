@@ -1885,7 +1885,8 @@
 
   /* ── background music ──────────────────────────────────────────────── */
 
-  var music = { node: null, want: true, volume: 0.3, muffle: true, ducked: false };
+  var music = { node: null, want: true, volume: 0.3, muffle: true, ducked: false,
+    ctx: null, fA: null, fB: null, gain: null, graphTried: false };
   function musicLoad() {
     music.node = $('#bgm');
     var st = settingsOf();
@@ -1919,19 +1920,52 @@
     if (!a || !music.want) return;
     var u = navigator.userActivation;
     if (u && !u.hasBeenActive && !u.isActive) return;
+    musicGraph();
+    if (music.ctx) music.ctx.resume();
     var p = a.play();
     if (p && p.catch) p.catch(function () {});
     musicApplyVolume();
   }
+  /* Route the <audio> element through WebAudio once, so "muffle" can be a
+     real underwater low-pass instead of just quieter. Two biquads in series
+     (24dB/oct) at ~380Hz is the classic underwater sound. Built lazily on
+     the first user gesture (autoplay rules) and never retried on failure:
+     if the graph cannot be built, musicApplyVolume falls back to element
+     volume only. Same-origin asset, so no CORS silence. */
+  function musicGraph() {
+    if (music.ctx || music.graphTried || !music.node) return;
+    music.graphTried = true;
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      var ctx = new AC();
+      var src = ctx.createMediaElementSource(music.node);
+      var fa = ctx.createBiquadFilter(), fb = ctx.createBiquadFilter(), g = ctx.createGain();
+      fa.type = 'lowpass'; fb.type = 'lowpass';
+      fa.frequency.value = 18000; fb.frequency.value = 18000;
+      src.connect(fa); fa.connect(fb); fb.connect(g); g.connect(ctx.destination);
+      music.ctx = ctx; music.fA = fa; music.fB = fb; music.gain = g;
+      music.node.volume = 1; /* the gain node owns loudness from here on */
+    } catch (e) { /* volume-only fallback */ }
+  }
   function musicApplyVolume() {
     if (!music.node) return;
     var v = music.want ? music.volume : 0;
-    if (music.ducked && music.muffle) v *= 0.22;
+    var under = music.ducked && music.muffle;
+    if (under) v *= 0.55;
+    if (music.ctx && music.gain) {
+      var t = music.ctx.currentTime;
+      var f = under ? 380 : 18000;
+      music.gain.gain.setTargetAtTime(clamp(v, 0, 1), t, 0.12);
+      music.fA.frequency.setTargetAtTime(f, t, 0.12);
+      music.fB.frequency.setTargetAtTime(f, t, 0.12);
+      return;
+    }
     music.node.volume = clamp(v, 0, 1);
   }
-  /* Duck under an overlay and while the window is not focused, when the
-     operator has left muffle on. It is a dip, not a mute: the music comes
-     back the moment the window does. */
+  /* Underwater under an overlay and while the window is not focused, when
+     the operator has left muffle on. The music surfaces the moment the
+     window does. */
   function musicDuck() {
     var away = document.hidden || (document.hasFocus && !document.hasFocus());
     music.ducked = !!overlay || away;
