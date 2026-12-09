@@ -43,11 +43,13 @@ type SpeedResult struct {
 }
 
 // pingPrompt is the tiny round-trip request. speedPrompt asks for a long,
-// steady stream with no tool detours.
+// steady stream with no tool detours. Counting, not prose: on reasoning
+// models a story prompt can burn the entire output cap thinking and emit
+// nothing visible (finish_reason=length, empty content) — numbers come out
+// immediately and cheaply, which is all a tok/s measurement needs.
 const pingPrompt = "Reply with exactly: ok"
 
-const speedPrompt = "Write a 300-word story about a robot learning to cook. " +
-	"Plain prose only, no headings, no lists, no tools."
+const speedPrompt = "Count from 1 to 200, one number per line, nothing else. No explanations, no preamble."
 
 type benchState struct {
 	active    bool
