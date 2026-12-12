@@ -116,6 +116,7 @@ func (a *App) boot() {
 	// Reopen the tabs the previous window left behind. This is why every tab
 	// change saves the workbench: a crash or a normal quit both land here.
 	app.RestoreWorkbench()
+	app.StartCronScheduler()
 	if note != "" {
 		app.PushSystem(note)
 	}

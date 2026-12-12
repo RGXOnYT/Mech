@@ -113,6 +113,9 @@ func (a *App) promptWithGoal(s *Session, line string) string {
 	if mem := strings.TrimSpace(LoadMemory()); mem != "" {
 		b.WriteString("Long-term memory:\n" + truncateRunes(mem, 8000) + "\n\n")
 	}
+	if prof := strings.TrimSpace(LoadUserProfile()); prof != "" {
+		b.WriteString("Operator profile:\n" + truncateRunes(prof, 4000) + "\n\n")
+	}
 	if style := strings.TrimSpace(s.Style); style != "" {
 		b.WriteString("Style for this session: " + style + "\n\n")
 	}
@@ -492,6 +495,22 @@ func (a *App) runSlash(sessionID, line string) []Command {
 		a.pushSystem(fmt.Sprintf("%d snapshot(s) stored for this workspace (file tools only; shell/git changes aren't captured). /undo restores the newest.", SnapshotCount(a.workspace)))
 		return nil
 
+	case "/redo":
+		if a.workspace == nil {
+			a.pushSystem("No workspace open — nothing to redo")
+			return nil
+		}
+		summary, restored, err := RestoreLatestSnapshot(a.workspace)
+		switch {
+		case err != nil:
+			a.pushSystem("Redo failed: " + err.Error())
+		case !restored:
+			a.pushSystem("Nothing to redo — /undo first, then /redo re-applies it")
+		default:
+			a.pushSystem("Redid the last undone change: " + summary)
+		}
+		return nil
+
 	case "/mcp":
 		defaultMCP.Start(a.workspace)
 		if len(args) > 0 && args[0] == "reload" {
@@ -547,6 +566,41 @@ func (a *App) runSlash(sessionID, line string) []Command {
 			a.pushSystem("Plugins reloading — tools appear as handshakes land; /plugin shows status")
 		default:
 			a.pushSystem("Usage: /plugin [install <npm-name | ./path.js> | remove <name> | reload]")
+		}
+		return nil
+
+	case "/cronjob":
+		if len(args) == 0 {
+			if text, err := a.CronAction("list", "", "", "", "", ""); err == nil {
+				a.pushSystem(text)
+			}
+			return nil
+		}
+		switch args[0] {
+		case "add":
+			if len(args) < 3 {
+				a.pushSystem("Usage: /cronjob add <schedule> <prompt...> (e.g. /cronjob add @daily tell me the weather in Seattle)")
+				return nil
+			}
+			text, err := a.CronAction("create", "", "", args[1], strings.Join(args[2:], " "), "")
+			if err != nil {
+				a.pushSystem("Cron: " + err.Error())
+			} else {
+				a.pushSystem(text)
+			}
+		case "remove", "pause", "resume", "run":
+			if len(args) < 2 {
+				a.pushSystem("Usage: /cronjob " + args[0] + " <id>")
+				return nil
+			}
+			text, err := a.CronAction(args[0], args[1], "", "", "", "")
+			if err != nil {
+				a.pushSystem("Cron: " + err.Error())
+			} else {
+				a.pushSystem(text)
+			}
+		default:
+			a.pushSystem("Usage: /cronjob [add <schedule> <prompt> | remove|pause|resume|run <id>]")
 		}
 		return nil
 
@@ -645,6 +699,22 @@ func (a *App) runSlash(sessionID, line string) []Command {
 		return nil
 
 	default:
+		/* Custom commands (.mech/commands/*.md): expand the template
+		   with the arguments and submit it as the prompt. Depth-guarded
+		   so a template that starts with its own name cannot recurse. */
+		if a.customDepth == 0 {
+			if tmpl, ok := a.customCommand(strings.TrimPrefix(cmd, "/")); ok {
+				if s := a.mgr.Session(sessionID); s != nil {
+					joined := strings.Join(args, " ")
+					expanded := strings.ReplaceAll(strings.ReplaceAll(tmpl, "$ARGUMENTS", joined), "{{args}}", joined)
+					s.Draft = expanded
+					a.customDepth++
+					cmds := a.submit()
+					a.customDepth--
+					return cmds
+				}
+			}
+		}
 		a.status = "Unknown command " + cmd + " — try /help"
 	}
 	return nil
@@ -815,10 +885,12 @@ var slashCommands = []slashCommand{
 	{"rules", "load the project's own rules"},
 	{"memory", "persistent memory: view, add, clear"},
 	{"undo", "restore files from before the last tool edit"},
+	{"redo", "re-apply the last undone file change"},
 	{"snapshots", "list stored file snapshots"},
 	{"mcp", "MCP servers: status and tools (/mcp reload to restart)"},
 	{"plugin", "plugins: list, install (npm/npx), remove, reload"},
 	{"bundles", "install skill + MCP + plugin bundles in one click"},
+	{"cronjob", "scheduled prompts: list, add, remove, pause, resume, run"},
 	{"autonomy", "how independently the agent may work"},
 	{"budget", "cap the tokens this session may spend"},
 	{"tools", "list the tools the model may call"},

@@ -174,3 +174,45 @@ func TestUndoSlashRestoresFile(t *testing.T) {
 		t.Fatalf("x.txt = %q after /undo, want before", got)
 	}
 }
+
+// Undo and redo toggle through separate stacks: /undo captures the
+// pre-undo state onto the redo stack, /redo captures back onto undo, and
+// a fresh tool snapshot clears the redo future.
+func TestSnapshotRedoToggle(t *testing.T) {
+	useTempStore(t)
+	ws, err := NewWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.WriteFile("x.txt", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CaptureSnapshot(ws, "edit_file", []string{"x.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.WriteFile("x.txt", "v2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, restored, err := RestoreLatestSnapshot(ws); err != nil || !restored {
+		t.Fatalf("undo: restored=%v err=%v", restored, err)
+	}
+	if got, _ := ws.ReadRaw("x.txt"); got != "v1" {
+		t.Fatalf("after undo x.txt = %q, want v1", got)
+	}
+	if _, restored, err := RedoLatestSnapshot(ws); err != nil || !restored {
+		t.Fatalf("redo: restored=%v err=%v", restored, err)
+	}
+	if got, _ := ws.ReadRaw("x.txt"); got != "v2" {
+		t.Fatalf("after redo x.txt = %q, want v2", got)
+	}
+	// A fresh edit after undo kills the redo future.
+	if _, restored, err := RestoreLatestSnapshot(ws); err != nil || !restored {
+		t.Fatalf("second undo: restored=%v err=%v", restored, err)
+	}
+	if err := CaptureSnapshot(ws, "write_file", []string{"x.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, restored, err := RedoLatestSnapshot(ws); err != nil || restored {
+		t.Fatalf("redo after fresh edit: restored=%v err=%v, want nothing to redo", restored, err)
+	}
+}

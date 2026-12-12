@@ -66,6 +66,13 @@ type LiveRuntime struct {
 
 	// compression is the auto-compression policy, refreshed from settings.
 	compression CompressionSettings
+
+	// skills is the app's skill store behind the skill tools; nil when the
+	// runtime was built without an app (tests, headless library use).
+	skills SkillManager
+
+	// cron is the app's cron store/scheduler behind the cronjob tool.
+	cron CronRunner
 }
 
 // RateLimit is what a provider says about its remaining quota. Providers send
@@ -320,6 +327,12 @@ func NewLiveRuntime(keys map[ProviderID]string, preset ProviderID, model string,
 	defaultPlugins.Start(ws)
 	return rt, nil
 }
+
+// SetSkills wires the app's skill store for the skill/skill_manage tools.
+func (l *LiveRuntime) SetSkills(m SkillManager) { l.skills = m }
+
+// SetCron wires the app's cron store/scheduler for the cronjob tool.
+func (l *LiveRuntime) SetCron(c CronRunner) { l.cron = c }
 
 // Usage implements Runtime: the estimated tokens a session has spent.
 //
@@ -590,6 +603,10 @@ func (l *LiveRuntime) Close() {
 	l.registry.CancelAll()
 	defaultMCP.StopAll()
 	defaultPlugins.StopAll()
+	if l.workspace != nil {
+		l.workspace.CloseBrowser()
+		l.workspace.CloseLSP()
+	}
 }
 
 // baseURL honours MECH_BASE_URL for OpenAI-compatible presets, which is how a
@@ -1255,6 +1272,37 @@ func (l *LiveRuntime) executeTool(sessionID, taskID string, call ToolCall, cance
 		return l.runSubagent(sessionID, taskID, call, cancelled)
 	case "questionnaire":
 		return l.askUser(sessionID, taskID, call, cancelled)
+	case "skill":
+		if l.skills == nil {
+			return ToolOutcome{false, "skills unavailable", "Error: the skill tool needs the app's skill store"}
+		}
+		text, err := l.skills.SkillView(call.Arg("name"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "skill " + call.Arg("name"), text}
+	case "skill_manage":
+		if l.skills == nil {
+			return ToolOutcome{false, "skills unavailable", "Error: the skill_manage tool needs the app's skill store"}
+		}
+		text, err := l.skills.SkillManage(call.Arg("action"), call.Arg("name"), call.Arg("mode"), call.Arg("prompt"), call.Arg("old_text"), call.Arg("new_text"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "skill_manage " + call.Arg("action"), text}
+	case "cronjob":
+		if l.cron == nil {
+			return ToolOutcome{false, "cron unavailable", "Error: the cronjob tool needs the app's scheduler"}
+		}
+		text, err := l.cron.CronAction(call.Arg("action"), call.Arg("id"), call.Arg("name"), call.Arg("schedule"), call.Arg("prompt"), call.Arg("mode"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "cronjob " + call.Arg("action"), text}
+	case "image_generate":
+		return l.generateImage(call)
+	case "text_to_speech":
+		return l.synthesizeSpeech(call)
 	}
 	if IsMCPToolName(call.Name) {
 		return defaultMCP.Call(call.Name, call.Arguments)

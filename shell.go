@@ -29,6 +29,13 @@ const MaxCommandOutput = 64 << 10
 // The command is run through the shell it names, with the workspace as the
 // working directory, so relative paths mean what the operator expects.
 func (w *Workspace) RunShell(shell string, command string) (string, error) {
+	return w.RunShellIn(shell, command, "", 0)
+}
+
+// RunShellIn is RunShell with an optional workspace-relative working
+// directory and timeout (seconds, 0 = CommandTimeout, clamped to 10m).
+// The directory must resolve inside the workspace like every other path.
+func (w *Workspace) RunShellIn(shell string, command string, workdirRel string, timeoutSec int) (string, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return "", fmt.Errorf("empty command")
@@ -48,7 +55,27 @@ func (w *Workspace) RunShell(shell string, command string) (string, error) {
 		return "", fmt.Errorf("unknown shell %q", shell)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), CommandTimeout)
+	dir := w.root
+	if strings.TrimSpace(workdirRel) != "" {
+		full, err := w.Resolve(workdirRel)
+		if err != nil {
+			return "", err
+		}
+		fi, err := os.Stat(full)
+		if err != nil || !fi.IsDir() {
+			return "", fmt.Errorf("workdir %s is not a folder in the workspace", workdirRel)
+		}
+		dir = full
+	}
+	timeout := CommandTimeout
+	if timeoutSec > 0 {
+		timeout = time.Duration(timeoutSec) * time.Second
+		if timeout > 10*time.Minute {
+			timeout = 10 * time.Minute
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	var cmd *exec.Cmd
@@ -57,17 +84,89 @@ func (w *Workspace) RunShell(shell string, command string) (string, error) {
 	} else {
 		cmd = exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", command)
 	}
-	cmd.Dir = w.root
+	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	text := clipOutput(string(out))
 	if ctx.Err() == context.DeadlineExceeded {
-		return text, fmt.Errorf("the command ran for longer than %s and was stopped", CommandTimeout)
+		return text, fmt.Errorf("the command ran for longer than %s and was stopped", timeout)
 	}
 	if err != nil {
 		return text, fmt.Errorf("%s", strings.TrimSpace(err.Error()))
 	}
 	if text == "" {
 		return "(no output)", nil
+	}
+	return text, nil
+}
+
+// RunCodeSnippet runs a short program (python, node or powershell) from a
+// temp file with the workspace as cwd. PowerShell delegates to RunShellIn.
+// On a non-zero exit the captured output is still returned alongside the
+// error, so tracebacks reach the model instead of a bare failure.
+func (w *Workspace) RunCodeSnippet(language, code string, timeoutSec int) (string, error) {
+	if strings.TrimSpace(code) == "" {
+		return "", fmt.Errorf("empty code")
+	}
+	timeout := CommandTimeout
+	if timeoutSec > 0 {
+		timeout = time.Duration(timeoutSec) * time.Second
+		if timeout > 10*time.Minute {
+			timeout = 10 * time.Minute
+		}
+	}
+	lang := strings.ToLower(strings.TrimSpace(language))
+	if lang == "" {
+		lang = "python"
+	}
+	switch lang {
+	case "powershell", "pwsh":
+		return w.RunShellIn("powershell", code, "", timeoutSec)
+	case "python", "py":
+		interp, ok := pythonInterpreter()
+		if !ok {
+			return "", fmt.Errorf("no Python interpreter found on PATH (python3/python/py)")
+		}
+		return w.runSnippetFile(interp, ".py", code, timeout)
+	case "node", "javascript", "js":
+		interp, err := exec.LookPath("node")
+		if err != nil {
+			return "", fmt.Errorf("no Node.js on PATH")
+		}
+		return w.runSnippetFile(interp, ".js", code, timeout)
+	default:
+		return "", fmt.Errorf("execute_code language %q not supported (python, node, powershell)", language)
+	}
+}
+
+func (w *Workspace) runSnippetFile(interp, ext, code string, timeout time.Duration) (string, error) {
+	f, err := os.CreateTemp("", "mech-exec-*"+ext)
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, err := f.WriteString(code); err != nil {
+		f.Close()
+		return "", err
+	}
+	f.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, interp, name)
+	cmd.Dir = w.root
+	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+	hideConsole(cmd)
+	out, err := cmd.CombinedOutput()
+	text := clipOutput(string(out))
+	if ctx.Err() == context.DeadlineExceeded {
+		return text, fmt.Errorf("the code ran for longer than %s and was stopped", timeout)
+	}
+	if err != nil {
+		return text, fmt.Errorf("%s", strings.TrimSpace(err.Error()))
+	}
+	if text == "" {
+		text = "(no output)"
 	}
 	return text, nil
 }

@@ -20,15 +20,31 @@ var AllowedTools = []string{
 	"read_file", "multi_read", "write_file", "edit_file", "multi_edit",
 	"list_files", "dir", "mass_delete", "patch", "format_file",
 	// find
-	"search", "grep", "glob",
+	"search", "grep", "glob", "diagnostics", "lsp",
 	// the agent's own bookkeeping
-	"todo", "questionnaire", "remember",
+	"todo", "questionnaire", "remember", "memory", "session_search", "skill", "skill_manage",
 	// delegation
 	"subagent",
 	// the machine
-	"powershell", "cmd", "git", "clone_repo", "open_app", "close_app", "process",
+	"powershell", "cmd", "git", "clone_repo", "open_app", "close_app", "process", "execute_code", "cronjob", "browser", "computer",
 	// the web and the screen
-	"websearch", "fetch", "http_request", "screenshot",
+	"websearch", "fetch", "http_request", "send_message", "image_generate", "text_to_speech", "screenshot",
+}
+
+// SkillManager is the app-side skill store behind the skill tools. Skills
+// live in settings, which the workspace layer cannot reach, so the App
+// (which owns settings) implements it and the runtime calls it — the same
+// shape as the compression-settings callback.
+type SkillManager interface {
+	SkillView(name string) (string, error)
+	SkillManage(action, name, mode, prompt, oldText, newText string) (string, error)
+}
+
+// CronRunner is the app-side cron store + scheduler behind the cronjob
+// tool (wired like SkillManager: the runtime cannot reach App state alone,
+// and firing a job means starting runs through the app's runtime).
+type CronRunner interface {
+	CronAction(action, id, name, schedule, prompt, mode string) (string, error)
 }
 
 // ReadOnlyTools are the tools a subagent may call. A subagent investigates:
@@ -146,6 +162,48 @@ func DescribeTool(call ToolCall) string {
 		return "todo " + call.Arg("action") + ": " + clipRunes(strings.TrimSpace(call.Arg("text")), 60)
 	case "remember":
 		return "remember: " + clipRunes(strings.TrimSpace(call.Arg("text")), 80)
+	case "memory":
+		return "memory " + call.Arg("action") + ": " + clipRunes(strings.TrimSpace(call.Arg("text")), 60)
+	case "session_search":
+		return "search past conversations for " + clipRunes(strings.TrimSpace(call.Arg("query")), 60)
+	case "skill":
+		return "load skill " + call.Arg("name")
+	case "skill_manage":
+		return "skill_manage " + call.Arg("action") + ": " + call.Arg("name")
+	case "diagnostics":
+		if p := call.Arg("path"); p != "" {
+			return "run diagnostics on " + p
+		}
+		return "run project diagnostics"
+	case "execute_code":
+		return "execute " + call.Arg("language") + ": " + clipRunes(strings.TrimSpace(call.Arg("code")), 70)
+	case "send_message":
+		return "send " + call.Arg("platform") + " message to " + clipRunes(call.Arg("target"), 50)
+	case "cronjob":
+		return "cronjob " + call.Arg("action") + ": " + clipRunes(call.Arg("name"), 50)
+	case "image_generate":
+		return "generate image: " + clipRunes(strings.TrimSpace(call.Arg("prompt")), 70)
+	case "text_to_speech":
+		return "speak: " + clipRunes(strings.TrimSpace(call.Arg("text")), 70)
+	case "browser":
+		switch call.Arg("action") {
+		case "open":
+			return "open browser at " + call.Arg("url")
+		case "click":
+			return "browser click " + call.Arg("selector")
+		case "type":
+			return "browser type into " + call.Arg("selector")
+		case "screenshot":
+			return "browser screenshot"
+		case "close":
+			return "close browser"
+		default:
+			return "browser " + call.Arg("action")
+		}
+	case "computer":
+		return "computer " + call.Arg("action")
+	case "lsp":
+		return "lsp " + call.Arg("action") + " " + call.Arg("path")
 	case "patch":
 		return fmt.Sprintf("apply patch (%d bytes, %d file(s))", len(call.Arg("patch")), len(patchPaths(call.Arg("patch"))))
 	case "format_file":
@@ -287,6 +345,43 @@ func ExecuteTool(ws *Workspace, call ToolCall) ToolOutcome {
 			return failure(err)
 		}
 		return ToolOutcome{true, "remembered", "Saved to long-term memory: " + text}
+	case "memory":
+		out, err := MemoryAction(call.Arg("target"), call.Arg("action"), call.Arg("text"), call.Arg("old_text"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "memory " + call.Arg("action"), out}
+	case "session_search":
+		q := strings.TrimSpace(call.Arg("query"))
+		if q == "" {
+			return ToolOutcome{false, "no query", "Error: session_search needs a query"}
+		}
+		return ToolOutcome{true, "searched past conversations", SearchSavedSessions(q, call.IntArg("limit", 0))}
+	case "skill", "skill_manage", "cronjob", "image_generate", "text_to_speech":
+		// Handled by the live runtime (it owns the app callbacks and the
+		// provider keys); reaching here means no live app wired one.
+		return ToolOutcome{false, call.Name + " unavailable", "Error: the " + call.Name + " tool needs a live run"}
+	case "diagnostics":
+		body, err := ws.Diagnostics(call.Arg("path"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "diagnostics ran", body}
+	case "execute_code":
+		out, err := ws.RunCodeSnippet(call.Arg("language"), call.Arg("code"), call.IntArg("timeout_seconds", 0))
+		if err != nil {
+			if out != "" {
+				return ToolOutcome{false, "code failed", out + "\nError: " + err.Error()}
+			}
+			return failure(err)
+		}
+		return ToolOutcome{true, "code executed", out}
+	case "send_message":
+		out, err := SendMessage(call.Arg("platform"), call.Arg("target"), call.Arg("text"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "message sent", out}
 	case "patch":
 		body, err := ws.ApplyPatch(call.Arg("patch"))
 		if err != nil {
@@ -317,6 +412,24 @@ func ExecuteTool(ws *Workspace, call ToolCall) ToolOutcome {
 			return failure(err)
 		}
 		return ToolOutcome{true, clipRunes(strings.ToUpper(call.Arg("method"))+" "+call.Arg("url"), 80), out}
+	case "browser":
+		body, err := ws.BrowserAction(call.Arg("action"), call.Arg("url"), call.Arg("selector"), call.Arg("text"), call.Arg("path"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "browser " + call.Arg("action"), body}
+	case "computer":
+		body, err := ws.ComputerAction(call.Arg("action"), call.IntArg("x", 0), call.IntArg("y", 0), call.IntArg("dy", 0), call.Arg("text"), call.Arg("key"), call.Arg("path"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "computer " + call.Arg("action"), body}
+	case "lsp":
+		body, err := ws.LSPAction(call.Arg("action"), call.Arg("path"), call.IntArg("line", 1), call.IntArg("column", 1))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "lsp " + call.Arg("action"), body}
 	case "list_files":
 		listing, err := ws.ListFiles(call.Arg("path"))
 		if err != nil {
@@ -357,7 +470,7 @@ func ExecuteTool(ws *Workspace, call ToolCall) ToolOutcome {
 			Detail:  "Error: the questionnaire tool needs a live provider",
 		}
 	case "powershell", "cmd":
-		out, err := ws.RunShell(call.Name, call.Arg("command"))
+		out, err := ws.RunShellIn(call.Name, call.Arg("command"), call.Arg("workdir"), call.IntArg("timeout_seconds", 0))
 		if err != nil {
 			return ToolOutcome{false, err.Error(), out + "\nError: " + err.Error()}
 		}

@@ -90,9 +90,12 @@ you must be able to see at a glance.
 ## The tools
 
 `read_file` `multi_read` `write_file` `edit_file` `multi_edit` `list_files`
-`dir` `mass_delete` `patch` `format_file` `search` `grep` `glob` `todo`
-`questionnaire` `subagent` `remember` `powershell` `cmd` `git` `clone_repo`
-`open_app` `close_app` `process` `websearch` `fetch` `http_request` `screenshot`
+`dir` `mass_delete` `patch` `format_file` `search` `grep` `glob` `diagnostics`
+`lsp` `todo` `questionnaire` `subagent` `remember` `memory` `session_search`
+`skill` `skill_manage` `powershell` `cmd` `git` `clone_repo` `open_app`
+`close_app` `process` `execute_code` `cronjob` `browser` `computer`
+`websearch` `fetch` `http_request` `send_message` `image_generate`
+`text_to_speech` `screenshot`
 
 - `multi_read`, `multi_edit` and `mass_delete` do several files in one call.
   A multi-edit is all or nothing: every edit is checked before any file is
@@ -144,6 +147,27 @@ you must be able to see at a glance.
   Cohere, LM Studio (keyless local) and Vercel AI Gateway — all
   OpenAI-compatible, keys via Settings → Providers or `/connect`. Aliases like
   `z.ai` and `kimi` parse too.
+- `diagnostics` runs the project's checks (go vet, tsc, cargo, ruff/python
+  syntax); `lsp` adds gopls definition/references/hover/symbols/diagnostics
+  for Go files.
+- `browser` drives a workspace-owned headless Chromium over CDP
+  (open/text/click/type/screenshot/close); `computer` drives the real
+  Windows desktop (screenshot/move/click/type/key/scroll via SendInput).
+  Both are approval-gated like the shell.
+- `execute_code` runs python/node/powershell snippets; `send_message` posts
+  to Telegram (TELEGRAM_BOT_TOKEN + chat id), Discord or Slack webhooks;
+  `image_generate`/`text_to_speech` use the connected OpenAI provider and
+  save into the workspace.
+- `cronjob` manages scheduled prompts (cron expressions, `@daily`,
+  `@every 15m`…) persisted in `cron.json` and fired by the in-app scheduler
+  into their own sessions. `/cronjob` mirrors it from the composer.
+- `memory` reads/replaces/removes entries in `memory.md`/`user.md`;
+  `session_search` searches past saved conversations; `skill` loads a
+  skill's instructions by name and `skill_manage` creates/edits/deletes
+  custom skills mid-run.
+- Custom commands: drop markdown prompt templates in `.mech/commands/`
+  (optional `description:` frontmatter) and invoke them as `/<stem> args`
+  with `$ARGUMENTS` substitution. They appear in the slash palette too.
 - `questionnaire` asks *you* a question and waits for the answer. The question
   opens in its own panel with a toast, and the answer goes back to the run.
 - `subagent` delegates. `kind` picks the flavour: `research`, `testing`,
@@ -160,7 +184,7 @@ change anything is never offered the tools that would.
 
 ## Commands
 
-`/goal` `/style` `/rules` `/memory` `/undo` `/snapshots` `/mcp` `/plugin` `/autonomy` `/budget` `/tools` `/profile` `/theme`
+`/goal` `/style` `/rules` `/memory` `/undo` `/snapshots` `/redo` `/mcp` `/plugin` `/bundles` `/cronjob` `/autonomy` `/budget` `/tools` `/profile` `/theme`
 `/layout` `/font` `/compact` `/templates` `/notes` `/compare` `/pin`
 `/replay` `/history` `/export` `/fork` `/resume` `/rename` `/status`
 `/keybinds` `/mode` `/effort` `/model` `/connect` `/keys` `/workspace`

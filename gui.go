@@ -468,6 +468,9 @@ func (a *App) Snapshot() Snapshot {
 	for _, c := range slashCommands {
 		snap.Commands = append(snap.Commands, SnapCommand{Name: c.name, Hint: c.hint})
 	}
+	for _, c := range a.customCommands() {
+		snap.Commands = append(snap.Commands, SnapCommand{Name: c.Name, Hint: c.Description})
+	}
 
 	// The picker's cursor, not the running provider's: the user is choosing
 	// the next one.

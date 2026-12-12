@@ -2,6 +2,7 @@ package mech
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -306,6 +307,88 @@ func SavedSessionLines() []string {
 			" ("+itoa(len(s.Transcript))+" messages)"))
 	}
 	return out
+}
+
+// SearchSavedSessions is the session_search tool's engine (Hermes-style):
+// case-insensitive substring search across every saved conversation's
+// title, goal and transcript, newest first, with a windowed snippet per
+// hit. limit defaults to 20 and clamps to 50.
+func SearchSavedSessions(query string, limit int) string {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return ""
+	}
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	var lines []string
+	for _, s := range LoadSessions() {
+		if len(lines) >= limit {
+			break
+		}
+		titleHit := strings.Contains(strings.ToLower(s.Title+" "+s.Goal), q)
+		hits := 0
+		for idx, e := range s.Transcript {
+			if len(lines) >= limit {
+				break
+			}
+			text := e.Text
+			if text == "" {
+				text = e.Summary
+			}
+			pos := strings.Index(strings.ToLower(text+" "+e.Summary+" "+e.Tool), q)
+			if pos < 0 {
+				continue
+			}
+			snippet := snippetAround(text, pos, 90)
+			lines = append(lines, fmt.Sprintf("%s · %s · entry %d (%s): %s",
+				s.Title, s.Updated.Format("2006-01-02 15:04"), idx+1, entryKind(e.Kind), snippet))
+			hits++
+		}
+		if titleHit && hits == 0 && len(lines) < limit {
+			lines = append(lines, fmt.Sprintf("%s · %s · (title/goal match)", s.Title, s.Updated.Format("2006-01-02 15:04")))
+		}
+	}
+	if len(lines) == 0 {
+		return "No saved conversations mention \"" + query + "\""
+	}
+	return strings.Join(lines, "\n")
+}
+
+// snippetAround returns up to width runes around byte offset pos of s
+// (pos is into the lowercased haystack the caller searched, whose rune
+// boundaries match s for the ASCII-dominant transcripts this serves),
+// with ellipses where the window cuts.
+func snippetAround(s string, pos, width int) string {
+	r := []rune(s)
+	// Map the byte offset back to a rune index conservatively.
+	ri := 0
+	for i := range s {
+		if i >= pos {
+			break
+		}
+		ri++
+	}
+	half := width / 2
+	start := ri - half
+	if start < 0 {
+		start = 0
+	}
+	end := start + width
+	if end > len(r) {
+		end = len(r)
+	}
+	out := string(r[start:end])
+	if start > 0 {
+		out = "…" + out
+	}
+	if end < len(r) {
+		out += "…"
+	}
+	return strings.Join(strings.Fields(out), " ")
 }
 
 // itoa is strconv.Itoa without the import in every file.

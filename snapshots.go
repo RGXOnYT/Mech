@@ -47,10 +47,18 @@ func snapshotWorkspaceDir(ws *Workspace) (string, bool) {
 // design: the caller ignores the error, because a failed snapshot must
 // never block an approved tool call.
 func CaptureSnapshot(ws *Workspace, tool string, rels []string) error {
+	return captureSnapshot(ws, tool, rels, "undo", true)
+}
+
+// captureSnapshot stores rels under stack ("undo" for tool edits, "redo"
+// for the state an undo captured). clearRedo wipes the redo stack: any
+// new edit invalidates the redo future, editor-style.
+func captureSnapshot(ws *Workspace, tool string, rels []string, stack string, clearRedo bool) error {
 	root, ok := snapshotWorkspaceDir(ws)
 	if !ok {
 		return fmt.Errorf("no profile directory")
 	}
+	root = filepath.Join(root, stack)
 	seen := map[string]bool{}
 	var uniq []string
 	for _, rel := range rels {
@@ -104,6 +112,11 @@ func CaptureSnapshot(ws *Workspace, tool string, rels []string) error {
 		return err
 	}
 	pruneSnapshots(root)
+	if clearRedo {
+		if base, ok := snapshotWorkspaceDir(ws); ok {
+			_ = os.RemoveAll(filepath.Join(base, "redo"))
+		}
+	}
 	return nil
 }
 
@@ -140,22 +153,32 @@ func SnapshotCount(ws *Workspace) int {
 	if !ok {
 		return 0
 	}
-	return len(snapshotDirs(root))
+	return len(snapshotDirs(filepath.Join(root, "undo")))
 }
 
-// RestoreLatestSnapshot puts the newest snapshot's files back and drops
-// that snapshot, so a second /undo steps one further back. It reports
-// whether anything was restored.
+// RestoreLatestSnapshot is /undo: pop the newest undo snapshot, capture
+// the current state onto the redo stack, then put the snapshot's files
+// back. A second /undo steps one further back; /redo walks forward again.
 func RestoreLatestSnapshot(ws *Workspace) (string, bool, error) {
+	return restoreFromSnapshot(ws, "undo", "redo")
+}
+
+// RedoLatestSnapshot is /redo: the mirror image of RestoreLatestSnapshot.
+func RedoLatestSnapshot(ws *Workspace) (string, bool, error) {
+	return restoreFromSnapshot(ws, "redo", "undo")
+}
+
+func restoreFromSnapshot(ws *Workspace, fromStack, toStack string) (string, bool, error) {
 	root, ok := snapshotWorkspaceDir(ws)
 	if !ok {
 		return "", false, fmt.Errorf("no profile directory")
 	}
-	dirs := snapshotDirs(root)
+	stack := filepath.Join(root, fromStack)
+	dirs := snapshotDirs(stack)
 	if len(dirs) == 0 {
 		return "", false, nil
 	}
-	dir := filepath.Join(root, dirs[0])
+	dir := filepath.Join(stack, dirs[0])
 	body, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -166,6 +189,22 @@ func RestoreLatestSnapshot(ws *Workspace) (string, bool, error) {
 		_ = os.RemoveAll(dir)
 		return "", false, fmt.Errorf("discarding corrupt snapshot: %w", err)
 	}
+	// Load every payload into memory BEFORE popping the directory: the
+	// restore below writes from these bytes, never from disk again.
+	payloads := map[string][]byte{}
+	for _, f := range man.Files {
+		if f.Backup != "" {
+			if data, err := os.ReadFile(filepath.Join(dir, f.Backup)); err == nil {
+				payloads[f.Rel] = data
+			}
+		}
+	}
+	_ = os.RemoveAll(dir)
+	rels := make([]string, 0, len(man.Files))
+	for _, f := range man.Files {
+		rels = append(rels, f.Rel)
+	}
+	_ = captureSnapshot(ws, "/"+fromStack, rels, toStack, false)
 	for _, f := range man.Files {
 		full, err := ws.Resolve(f.Rel)
 		if err != nil {
@@ -177,15 +216,14 @@ func RestoreLatestSnapshot(ws *Workspace) (string, bool, error) {
 		case !f.Existed:
 			_ = os.Remove(full)
 		default:
-			data, err := os.ReadFile(filepath.Join(dir, f.Backup))
-			if err != nil {
+			data, ok := payloads[f.Rel]
+			if !ok {
 				continue
 			}
 			_ = os.MkdirAll(filepath.Dir(full), 0o755)
 			_ = os.WriteFile(full, data, 0o644)
 		}
 	}
-	_ = os.RemoveAll(dir)
 	return fmt.Sprintf("restored %d path(s) from before %q (%s)", len(man.Files), man.Tool, man.Created), true, nil
 }
 

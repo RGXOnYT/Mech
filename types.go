@@ -90,8 +90,8 @@ func (m Mode) ModeTools() []string {
 	case ModeReview:
 		return []string{"read_file", "multi_read", "list_files", "dir", "search", "grep", "glob"}
 	case ModeResearch:
-		return []string{"read_file", "multi_read", "list_files", "dir", "search", "grep", "glob",
-			"websearch", "fetch", "todo", "remember"}
+		return []string{"read_file", "multi_read", "list_files", "dir", "search", "grep", "glob", "diagnostics", "lsp",
+			"websearch", "fetch", "browser", "todo", "remember", "memory", "session_search", "skill"}
 	default:
 		return nil
 	}

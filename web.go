@@ -1,11 +1,14 @@
 package mech
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -313,4 +316,64 @@ func htmlUnescape(s string) string {
 	s = strings.ReplaceAll(s, "&#39;", "'")
 	s = strings.ReplaceAll(s, "&nbsp;", " ")
 	return s
+}
+
+// telegramAPIBase is a var so tests can point send_message at a stub.
+var telegramAPIBase = "https://api.telegram.org"
+
+// SendMessage delivers one chat message to telegram (bot token from
+// TELEGRAM_BOT_TOKEN, target = chat id — message the bot once first so it
+// can reply), or to a Discord/Slack incoming webhook (target = the
+// webhook URL). The approval gate asks before every send.
+func SendMessage(platform, target, text string) (string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", fmt.Errorf("empty message text")
+	}
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "telegram":
+		token := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+		if token == "" {
+			return "", fmt.Errorf("TELEGRAM_BOT_TOKEN is not set")
+		}
+		if strings.TrimSpace(target) == "" {
+			return "", fmt.Errorf("telegram needs a target chat id")
+		}
+		body, _ := json.Marshal(map[string]any{"chat_id": target, "text": text})
+		return postJSONMessage(telegramAPIBase+"/bot"+token+"/sendMessage", body, "telegram chat "+target)
+	case "discord":
+		if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+			return "", fmt.Errorf("discord target must be a webhook URL")
+		}
+		body, _ := json.Marshal(map[string]any{"content": text})
+		return postJSONMessage(target, body, "discord webhook")
+	case "slack":
+		if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+			return "", fmt.Errorf("slack target must be a webhook URL")
+		}
+		body, _ := json.Marshal(map[string]any{"text": text})
+		return postJSONMessage(target, body, "slack webhook")
+	default:
+		return "", fmt.Errorf("unknown platform %q (telegram, discord, slack)", platform)
+	}
+}
+
+func postJSONMessage(url string, body []byte, what string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := webClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return "", fmt.Errorf("%s rejected: HTTP %s: %s", what, resp.Status, truncateRunes(string(raw), 300))
+	}
+	return "sent to " + what, nil
 }

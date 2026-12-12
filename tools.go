@@ -65,6 +65,13 @@ type Workspace struct {
 	procsMu sync.Mutex
 	procs   map[string]*bgProcess
 	procSeq int
+
+	// Browser automation (browser.go) and the LSP client (lsp.go): both
+	// lazily started, both killed on runtime close.
+	browserMu sync.Mutex
+	browser   *browserSession
+	lspMu     sync.Mutex
+	lsp       *lspClient
 }
 
 // NewWorkspace returns a sandbox rooted at dir, which must already exist.

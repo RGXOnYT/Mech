@@ -1,6 +1,7 @@
 package mech
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -250,4 +251,124 @@ func slugID(s string) string {
 		}
 	}
 	return strings.Trim(b.String(), "-")
+}
+
+// SkillView implements SkillManager: with no name it lists every skill
+// Mech offers; with a name it returns that skill's full instructions
+// (the OpenCode "skill" load tool).
+func (a *App) SkillView(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		var lines []string
+		for _, sk := range a.settings.AllSkills() {
+			tag := "custom"
+			if sk.Builtin {
+				tag = "built-in"
+			}
+			line := fmt.Sprintf("%s (%s, mode %s)", sk.ID, tag, sk.Mode)
+			if sk.Name != "" && sk.Name != sk.ID {
+				line += " — " + sk.Name
+			}
+			if sk.Hint != "" {
+				line += ": " + sk.Hint
+			}
+			lines = append(lines, line)
+		}
+		return "Skills Mech offers (load one by name with the skill tool):\n" + strings.Join(lines, "\n"), nil
+	}
+	sk, ok := a.settings.FindSkill(name)
+	if !ok {
+		return "", fmt.Errorf("no skill %q — call skill with no name to list them", name)
+	}
+	prompt := strings.TrimSpace(sk.Prompt)
+	if prompt == "" {
+		prompt = "(the plain base behaviour — no extra instructions)"
+	}
+	return fmt.Sprintf("# %s (%s)\n\n%s", sk.Name, sk.Mode, prompt), nil
+}
+
+// SkillManage implements SkillManager: create/edit/delete the operator's
+// own skills. Built-ins ship with the app and cannot be edited or removed.
+func (a *App) SkillManage(action, name, mode, prompt, oldText, newText string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "list":
+		return a.SkillView("")
+	case "create":
+		if strings.TrimSpace(name) == "" {
+			return "", fmt.Errorf("skill_manage create needs a name")
+		}
+		added, err := a.AddSkill(Skill{Name: name, Mode: mode, Prompt: prompt})
+		if err != nil {
+			return "", err
+		}
+		return "created skill " + added.ID + " — load it with the skill tool or pick it in Settings", nil
+	case "edit":
+		sk, ok := a.settings.FindSkill(name)
+		if !ok {
+			return "", fmt.Errorf("no skill %q", name)
+		}
+		if sk.Builtin {
+			return "", fmt.Errorf("built-in skills ship with the app and cannot be edited")
+		}
+		if oldText != "" {
+			if newText == "" {
+				return "", fmt.Errorf("edit with old_text needs new_text")
+			}
+			if n := strings.Count(sk.Prompt, oldText); n != 1 {
+				return "", fmt.Errorf("old_text matches %d times in %s, want exactly once", n, sk.ID)
+			}
+		} else if prompt == "" && mode == "" {
+			return "", fmt.Errorf("edit needs a new prompt, a mode, or old_text/new_text")
+		}
+		err := UpdateSettings(func(s *Settings) {
+			for i := range s.Skills {
+				if s.Skills[i].ID == sk.ID {
+					if oldText != "" {
+						s.Skills[i].Prompt = strings.Replace(s.Skills[i].Prompt, oldText, newText, 1)
+					} else if prompt != "" {
+						s.Skills[i].Prompt = prompt
+					}
+					if mode != "" {
+						s.Skills[i].Mode = mode
+					}
+					break
+				}
+			}
+		})
+		if err != nil {
+			return "", err
+		}
+		a.settings.Skills = LoadSettings().Skills
+		return "updated skill " + sk.ID, nil
+	case "delete":
+		sk, ok := a.settings.FindSkill(name)
+		if !ok {
+			return "", fmt.Errorf("no skill %q", name)
+		}
+		if sk.Builtin {
+			return "", fmt.Errorf("built-in skills ship with the app and cannot be deleted")
+		}
+		err := UpdateSettings(func(s *Settings) {
+			kept := s.Skills[:0]
+			for _, k := range s.Skills {
+				if k.ID != sk.ID {
+					kept = append(kept, k)
+				}
+			}
+			s.Skills = kept
+		})
+		if err != nil {
+			return "", err
+		}
+		a.settings.Skills = LoadSettings().Skills
+		for _, sess := range a.mgr.Tabs {
+			if sess.Skill == sk.ID {
+				sess.Skill = "build"
+				sess.Mode = ModeBuild
+			}
+		}
+		return "deleted skill " + sk.ID, nil
+	default:
+		return "", fmt.Errorf("unknown skill_manage action %q (create, edit, delete, list)", action)
+	}
 }

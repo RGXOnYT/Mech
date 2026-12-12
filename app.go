@@ -132,6 +132,9 @@ type App struct {
 	// bench/speed are the live and last speed-test readings (speedtest.go).
 	bench benchState
 	speed *SpeedResult
+
+	// customDepth bounds custom-command template expansion recursion.
+	customDepth int
 }
 
 // NewApp builds the app against a runtime, already focused on the composer.
@@ -182,6 +185,8 @@ func (a *App) ApplySettings(s Settings) {
 	}
 	if rt, ok := a.runtime.(*LiveRuntime); ok {
 		rt.SetCompression(CompressionSettingsOf(a.settings))
+		rt.SetSkills(a)
+		rt.SetCron(a)
 	}
 }
 
@@ -378,6 +383,8 @@ func (a *App) SetRuntime(r Runtime) {
 	if rt, ok := r.(*LiveRuntime); ok {
 		rt.SetCompression(CompressionSettingsOf(a.settings))
 		rt.SetContextWindows(a.modelContexts)
+		rt.SetSkills(a)
+		rt.SetCron(a)
 	}
 	a.runtimeGen++
 	// Wake the pump: it may be blocked on the old runtime's event channel,
