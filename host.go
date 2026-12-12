@@ -19,6 +19,12 @@ type Host struct {
 	app     *App
 	runtime Runtime
 	ws      *Workspace
+	// fetching dedupes in-flight model fetches per provider: the picker,
+	// /model and the launch prefetch can all ask for the same catalog at
+	// once, and the second request would only re-fetch what the first is
+	// already bringing back.
+	fetchMu  sync.Mutex
+	fetching map[ProviderID]bool
 	// seenGen tracks which runtime we are subscribed to. Each runtime owns its
 	// own event channel, so swapping one without re-subscribing silently drops
 	// every later event and runs hang on "running" forever.
@@ -211,7 +217,11 @@ func (h *Host) Run(c Command) {
 		}
 
 	case EffectFetchModels:
-		h.FetchModels(c.Provider)
+		// Async: a fetch can take seconds (15s timeout). Running it inline
+		// held the whole act() response — picker click included — hostage
+		// to the network. The result lands via SetModelInfo* and the next
+		// snapshot poll picks it up.
+		go h.FetchModels(c)
 
 	case EffectShutdown:
 		// Swapping the runtime cancels the old one so its goroutines stop.
@@ -220,13 +230,35 @@ func (h *Host) Run(c Command) {
 }
 
 // FetchModels GETs the provider's live model list and hands it to the app,
-// including the context windows the provider reported.
-func (h *Host) FetchModels(p ProviderID) {
+// including the context windows the provider reported. A quiet command (the
+// launch prefetch) only stores the list; it must not open the picker or
+// steal focus when it lands.
+func (h *Host) FetchModels(c Command) {
+	p := c.Provider
+	h.fetchMu.Lock()
+	if h.fetching == nil {
+		h.fetching = map[ProviderID]bool{}
+	}
+	if h.fetching[p] {
+		h.fetchMu.Unlock()
+		return // already in flight; its result lands for everyone
+	}
+	h.fetching[p] = true
+	h.fetchMu.Unlock()
+	defer func() {
+		h.fetchMu.Lock()
+		delete(h.fetching, p)
+		h.fetchMu.Unlock()
+	}()
 	key := LoadAllKeys()[p]
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	client := &http.Client{Timeout: 15 * time.Second}
 	models, err := FetchModelInfo(ctx, client, p, key, baseURLFor(p))
+	if c.Quiet {
+		h.Do(func() { h.app.SetModelInfoQuiet(p, models, err) })
+		return
+	}
 	h.Do(func() { h.app.SetModelInfo(p, models, err) })
 }

@@ -20,6 +20,58 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// /layout used to evaporate: prefs carried it but Settings did not, and
+// ApplySettings reset it to wide on every settings save. It persists now,
+// and an unknown layout normalizes to wide instead of breaking the window.
+func TestLayoutPersistsAndValidates(t *testing.T) {
+	useTempStore(t)
+
+	a := NewApp(NewFakeRuntime(), nil, "proj")
+	a.RunSlash("/layout focus")
+	if got := LoadSettings().Layout; got != "focus" {
+		t.Fatalf("saved layout = %q, want focus", got)
+	}
+	a.ApplySettings(LoadSettings())
+	if got := a.Snapshot().Prefs.Layout; got != "focus" {
+		t.Fatalf("layout after re-apply = %q, want focus", got)
+	}
+	if err := SaveSettings(Settings{Layout: "bogus"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadSettings().Layout; got != "wide" {
+		t.Fatalf("bogus layout normalized to %q, want wide", got)
+	}
+}
+
+// Seasonal pixel themes are on by default, including for a settings file
+// written before the setting existed (version 1). An explicit off, saved at
+// version 2, must survive a reload — "on by default" is not "always on".
+func TestSeasonalThemesDefaultOnAndStayOff(t *testing.T) {
+	useTempStore(t)
+
+	if got := DefaultSettings(); !got.SeasonalThemes || got.SeasonOverride != "auto" {
+		t.Fatalf("fresh install seasonal = %v/%q, want true/auto", got.SeasonalThemes, got.SeasonOverride)
+	}
+	// A v1 file (no seasonal key at all) migrates to on, exactly once.
+	if err := SaveSettings(Settings{Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadSettings(); !got.SeasonalThemes || got.SeasonOverride != "auto" || got.Version != settingsVersion {
+		t.Fatalf("v1 migration = %v/%q v%d, want true/auto v%d", got.SeasonalThemes, got.SeasonOverride, got.Version, settingsVersion)
+	}
+	// Turning them off at the current version sticks across a reload.
+	if err := SaveSettings(Settings{Version: settingsVersion, SeasonalThemes: false, SeasonOverride: "spring"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadSettings(); got.SeasonalThemes || got.SeasonOverride != "spring" {
+		t.Fatalf("explicit off = %v/%q, want false/spring", got.SeasonalThemes, got.SeasonOverride)
+	}
+	// A bogus override names no season the front end can draw.
+	if got := (Settings{Version: settingsVersion, SeasonOverride: "halloween"}).Clamp(); got.SeasonOverride != "auto" {
+		t.Fatalf("bogus override normalized to %q, want auto", got.SeasonOverride)
+	}
+}
+
 // The workspace is the one setting the app must remember: opening somewhere
 // else every morning is the bug these tests pin down.
 
@@ -101,7 +153,7 @@ func TestStartupWorkspaceFallsBackWhenSavedIsGone(t *testing.T) {
 func TestSetWorkspacePersistsTheChoice(t *testing.T) {
 	useTempStore(t)
 
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	dir := t.TempDir()
 	if err := a.SetWorkspace(dir); err != nil {
 		t.Fatalf("SetWorkspace: %v", err)

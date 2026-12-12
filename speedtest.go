@@ -39,7 +39,6 @@ type SpeedResult struct {
 	OutTokens       int    `json:"outTokens"`
 	InTokens        int    `json:"inTokens"`
 	ElapsedMs       int    `json:"elapsedMs"`
-	Simulated       bool   `json:"simulated"`
 }
 
 // pingPrompt is the tiny round-trip request. speedPrompt asks for a long,
@@ -60,7 +59,6 @@ type benchState struct {
 	pingMs    int
 	outRunes  int
 	inTokens  int // phase-2 prompt tokens
-	simulated bool
 }
 
 func estTokens(text string) int { return len([]rune(text)) / 4 }
@@ -145,7 +143,6 @@ func (a *App) benchEvent(e Event) []Command {
 			return nil
 		}
 		b.outRunes += len([]rune(e.Text))
-		b.simulated = e.Simulated
 		a.updateSpeed(time.Now())
 	case EvRunFinished:
 		if b.taskID != "" && e.TaskID != b.taskID {
@@ -194,7 +191,6 @@ func (a *App) updateSpeed(now time.Time) {
 		return
 	}
 	r.OutTokens = b.outRunes / 4
-	r.Simulated = b.simulated
 	r.Label = a.targetLabel()
 	if b.pingMs > 0 {
 		r.TTFTMs = b.pingMs
@@ -210,10 +206,6 @@ func (a *App) updateSpeed(now time.Time) {
 }
 
 func speedLine(r *SpeedResult) string {
-	line := fmt.Sprintf("⚡ SPEED TEST · %s — %d tok/s down · %d tok/s up · ping %d ms · %d tokens out in %.1fs",
+	return fmt.Sprintf("⚡ SPEED TEST · %s — %d tok/s down · %d tok/s up · ping %d ms · %d tokens out in %.1fs",
 		r.Label, r.TokPerSec, r.UploadTokPerSec, r.TTFTMs, r.OutTokens, float64(r.ElapsedMs)/1000)
-	if r.Simulated {
-		line += " · SIMULATED (mock)"
-	}
-	return line
 }

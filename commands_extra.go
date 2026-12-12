@@ -169,6 +169,8 @@ func (a *App) cmdLayout(args []string) []Command {
 	switch layout {
 	case "wide", "focus", "inspector":
 		a.prefs.Layout = layout
+		a.settings.Layout = layout
+		_ = SaveSettings(a.settings)
 		a.status = "Layout: " + layout
 	default:
 		a.status = "Usage: /layout wide|focus|inspector"
@@ -590,24 +592,38 @@ func keybindLines() string {
 		"  Ctrl+L slash commands · Ctrl+F search\n" +
 		"  Ctrl+/ or F1 help\n" +
 		"  Ctrl+Y approve · Ctrl+N deny (deny wins while a call is pending)\n" +
-		"  Ctrl+C stop the run\n" +
+		"  Ctrl+C copy highlighted text (stop the run when nothing is highlighted)\n" +
 		"  Ctrl+T new session · Ctrl+W close it\n" +
 		"  Ctrl+N / Ctrl+P next / previous session\n" +
 		"  Ctrl+U clear the composer · Ctrl+M mute\n" +
 		"  F11 full screen · right-click a tab to rename or delete it"
 }
 
-// projectRules reads the project's own instructions.
+// projectRules reads every layer of standing instructions, OpenCode-style:
+// the global AGENTS.md from the profile directory first, then the
+// workspace's own files (AGENTS.md and the Mech spellings), concatenated
+// so project files come later and win ties. These load automatically on
+// every prompt — /rules only pins a snapshot into the session on demand.
 func (a *App) projectRules() string {
-	if a.workspace == nil {
-		return ""
-	}
-	for _, name := range []string{".mech/rules.md", "MECH_RULES.md", ".mechrules"} {
-		if body, err := a.workspace.ReadRaw(name); err == nil && strings.TrimSpace(body) != "" {
-			return body
+	var parts []string
+	add := func(label, body string) {
+		if strings.TrimSpace(body) != "" {
+			parts = append(parts, "## "+label+"\n"+strings.TrimSpace(body))
 		}
 	}
-	return ""
+	if dir, ok := profileDir(); ok {
+		if body, err := os.ReadFile(filepath.Join(dir, "AGENTS.md")); err == nil {
+			add("Global instructions (AGENTS.md)", string(body))
+		}
+	}
+	if a.workspace != nil {
+		for _, name := range []string{"AGENTS.md", ".mech/rules.md", "MECH_RULES.md", ".mechrules"} {
+			if body, err := a.workspace.ReadRaw(name); err == nil {
+				add(name, body)
+			}
+		}
+	}
+	return truncateRunes(strings.Join(parts, "\n\n"), 12000)
 }
 
 // autonomyLine says what an autonomy level means to the model.

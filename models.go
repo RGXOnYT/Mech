@@ -19,16 +19,20 @@ const anthropicVersion = "2023-06-01"
 // provider reported, in tokens; zero means it did not report one and callers
 // fall back to the id-based estimate.
 type ModelInfo struct {
-	ID      string
-	Context int
+	ID      string `json:"id"`
+	Context int    `json:"context,omitempty"`
+	// Efforts is the effort levels the provider reported for this model
+	// (live, from its /models payload). Empty means unknown: callers keep
+	// the old behaviour of offering/sending every level.
+	Efforts []Effort `json:"efforts,omitempty"`
 }
 
 // FetchModels returns the provider's live model ids, fetched from
 // baseURL + "/models". One GET, no retries — the caller decides what to do
 // when the network or the key is bad.
 //
-// baseURL is passed in rather than read from preset.BaseURL() so local
-// servers (Ollama, proxies) work without touching the frozen preset table.
+// baseURL is passed in rather than read from preset.BaseURL() so custom
+// servers (proxies) work without touching the frozen preset table.
 func FetchModels(ctx context.Context, client *http.Client, preset ProviderID, key, baseURL string) ([]string, error) {
 	infos, err := FetchModelInfo(ctx, client, preset, key, baseURL)
 	if err != nil {
@@ -70,7 +74,7 @@ func FetchModelInfo(ctx context.Context, client *http.Client, preset ProviderID,
 		req.Header.Set("x-api-key", key)
 		req.Header.Set("anthropic-version", anthropicVersion)
 	case ProtoOpenAI:
-		if key != "" { // keyless presets (Ollama, Mock) send no auth at all
+		if key != "" { // a keyless request sends no auth at all
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
 	} // ProtoGemini authenticates via ?key= above, never a header
@@ -120,9 +124,66 @@ type modelRow struct {
 	ContextLength   int    `json:"context_length"`
 	ContextWindow   int    `json:"context_window"`
 	InputTokenLimit int    `json:"inputTokenLimit"`
-	TopProvider     struct {
+	// Effort hints, live from the provider: OpenRouter reports
+	// supported_parameters (incl. "reasoning") and, on newer rows,
+	// reasoning.supported_effort_levels. Other providers report neither.
+	SupportedParameters []string `json:"supported_parameters"`
+	Reasoning           *struct {
+		SupportedEffortLevels []string `json:"supported_effort_levels"`
+	} `json:"reasoning"`
+	TopProvider struct {
 		ContextLength int `json:"context_length"`
 	} `json:"top_provider"`
+}
+
+// effortsFor resolves a row's reported effort levels. Unknown stays empty.
+func (r modelRow) efforts() []Effort {
+	if r.Reasoning != nil && len(r.Reasoning.SupportedEffortLevels) > 0 {
+		seen := map[Effort]bool{}
+		var out []Effort
+		for _, lv := range r.Reasoning.SupportedEffortLevels {
+			if e, ok := effortFromLevel(lv); ok && !seen[e] {
+				seen[e] = true
+				out = append(out, e)
+			}
+		}
+		return sortedEfforts(out)
+	}
+	for _, p := range r.SupportedParameters {
+		switch p {
+		case "reasoning", "reasoning_effort", "reasoning.effort":
+			return []Effort{EffortLow, EffortMedium, EffortHigh, EffortXHigh}
+		}
+	}
+	return nil
+}
+
+func effortFromLevel(s string) (Effort, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "low":
+		return EffortLow, true
+	case "med", "medium":
+		return EffortMedium, true
+	case "high":
+		return EffortHigh, true
+	case "xhigh":
+		return EffortXHigh, true
+	case "max":
+		return EffortMax, true
+	}
+	return EffortMedium, false
+}
+
+func sortedEfforts(in []Effort) []Effort {
+	out := []Effort{}
+	for _, e := range AllEfforts {
+		for _, v := range in {
+			if v == e {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
 }
 
 // parseModelInfo pulls ids and reported context windows out of a provider's
@@ -130,7 +191,7 @@ type modelRow struct {
 // without a network.
 //
 // OpenAI-compatible providers and Anthropic send {"data":[{"id":...}]};
-// Ollama's field is "name" rather than "id"; Gemini sends
+// some providers use "name" rather than "id"; Gemini sends
 // {"models":[{"name":"models/...", "inputTokenLimit":...}]} and the chat API
 // wants that id without the "models/" prefix. Unknown or malformed payloads
 // yield an empty list — the caller falls back to BuiltinModels.
@@ -160,7 +221,7 @@ func parseModelInfo(preset ProviderID, body []byte) []ModelInfo {
 			continue
 		}
 		seen[id] = true
-		out = append(out, ModelInfo{ID: id, Context: row.context()})
+		out = append(out, ModelInfo{ID: id, Context: row.context(), Efforts: row.efforts()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out

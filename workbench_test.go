@@ -12,7 +12,7 @@ import (
 func TestWorkbenchRestoresOpenTabsInOrder(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	first := a.Manager().ActiveSession()
 	first.Title = "first"
 	first.PushEntry(TranscriptEntry{Kind: EntryUser, Text: "keep this"})
@@ -33,7 +33,7 @@ func TestWorkbenchRestoresOpenTabsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b := NewApp(NewMockRuntime(), nil, "proj")
+	b := NewApp(NewFakeRuntime(), nil, "proj")
 	if got := b.RestoreWorkbench(); got != 2 {
 		t.Fatalf("restored %d tabs, want 2", got)
 	}
@@ -67,7 +67,7 @@ func TestWorkbenchIgnoresUnknownIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	if got := a.RestoreWorkbench(); got != 0 {
 		t.Fatalf("restored %d tabs from a stale workbench", got)
 	}
@@ -82,7 +82,7 @@ func TestWorkbenchIgnoresUnknownIDs(t *testing.T) {
 func TestResumeKeepsTheSavedID(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.Manager().ActiveSession().PushEntry(TranscriptEntry{Kind: EntryUser, Text: "saved"})
 	if err := SaveSessions(a.Manager()); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestResumeKeepsTheSavedID(t *testing.T) {
 		t.Fatalf("saved list = %d", len(list))
 	}
 
-	b := NewApp(NewMockRuntime(), nil, "proj")
+	b := NewApp(NewFakeRuntime(), nil, "proj")
 	b.ResumeSaved(list[0].ID)
 	if got := b.Manager().Active; got != list[0].ID {
 		t.Errorf("resumed id = %q, want %q", got, list[0].ID)

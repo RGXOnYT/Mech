@@ -1,8 +1,10 @@
 package mech
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -19,7 +21,6 @@ type SnapEntry struct {
 	Tool        string           `json:"tool,omitempty"`
 	Summary     string           `json:"summary,omitempty"`
 	Success     bool             `json:"success"`
-	Simulated   bool             `json:"simulated"`
 	Pinned      bool             `json:"pinned"`
 	At          string           `json:"at"`
 	Attachments []SnapAttachment `json:"attachments,omitempty"`
@@ -88,6 +89,11 @@ type SnapProvider struct {
 	Label  string `json:"label"`
 	HasKey bool   `json:"hasKey"`
 	Live   bool   `json:"live"`
+	// FetchErr is the last catalog fetch failure, FetchAt when the catalog
+	// last landed. Empty when the provider was never fetched (the list on
+	// screen is the built-in fallback, and says so by omission).
+	FetchErr string `json:"fetchErr,omitempty"`
+	FetchAt  string `json:"fetchAt,omitempty"`
 }
 
 // SnapEffort is one effort level.
@@ -104,10 +110,31 @@ type SnapToolPolicy struct {
 	Risky   bool   `json:"risky"`
 }
 
+// SnapQuestionOption is one tappable choice on a structured question.
+type SnapQuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
 // SnapQuestion is a question the agent asked.
 type SnapQuestion struct {
-	CallID    string `json:"callID"`
-	Questions string `json:"questions"`
+	CallID    string               `json:"callID"`
+	Questions string               `json:"questions"`
+	Header    string               `json:"header,omitempty"`
+	Options   []SnapQuestionOption `json:"options,omitempty"`
+	Multiple  bool                 `json:"multiple,omitempty"`
+}
+
+// SnapBundle is one installable bundle for the Bundles panel.
+type SnapBundle struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Note        string   `json:"note,omitempty"`
+	Skills      []string `json:"skills"`
+	MCPServers  []string `json:"mcpServers"`
+	Plugins     []string `json:"plugins"`
+	Installed   bool     `json:"installed"`
 }
 
 // SnapTodo is one item on the agent's task list.
@@ -149,6 +176,8 @@ type Snapshot struct {
 	ApprovalTools []SnapToolPolicy `json:"approvalTools"`
 	// Question is the question the agent asked, if it asked one.
 	Question *SnapQuestion `json:"question"`
+	// Bundles are the one-click install sets (see bundles.go).
+	Bundles []SnapBundle `json:"bundles"`
 	// Todos is the agent's task list.
 	Todos []SnapTodo `json:"todos"`
 	// Prefs are the display preferences.
@@ -179,6 +208,10 @@ type Snapshot struct {
 	// Speed is the live/last speed-test reading (speedtest.go), nil until
 	// the first test runs.
 	Speed *SpeedResult `json:"speed,omitempty"`
+	// ModelsByProvider carries every fetched catalog, but only in the
+	// snapshot right after one changed (modelsRev in app.go): the window
+	// caches it for /model argument completion between polls.
+	ModelsByProvider map[string][]string `json:"modelsByProvider,omitempty"`
 }
 
 // containsInt reports whether a list holds a number.
@@ -211,7 +244,8 @@ func modeID(m Mode) string {
 	case ModeBuild:
 		return "build"
 	case ModeAsk:
-		return "ask"
+		// Ask was retired; saved Ask sessions come back as Build.
+		return "build"
 	case ModeReview:
 		return "review"
 	case ModeResearch:
@@ -227,6 +261,10 @@ func effortID(e Effort) string {
 		return "med"
 	case EffortHigh:
 		return "high"
+	case EffortXHigh:
+		return "xhigh"
+	case EffortMax:
+		return "max"
 	default:
 		return "low"
 	}
@@ -334,7 +372,6 @@ func (a *App) Snapshot() Snapshot {
 					Tool:        e.Tool,
 					Summary:     e.Summary,
 					Success:     e.Success,
-					Simulated:   e.Simulated,
 					Pinned:      containsInt(s.Pinned, i),
 					At:          e.CreatedAt.Format("15:04:05"),
 					Attachments: snapAttachments(e.Attachments),
@@ -351,10 +388,32 @@ func (a *App) Snapshot() Snapshot {
 		snap.Pending = &ap
 	}
 	if s := mgr.ActiveSession(); s != nil && s.PendingQuestion != nil {
-		snap.Question = &SnapQuestion{
-			CallID:    s.PendingQuestion.CallID,
-			Questions: s.PendingQuestion.Questions,
+		pq := s.PendingQuestion
+		sq := &SnapQuestion{
+			CallID:    pq.CallID,
+			Questions: pq.Questions,
+			Header:    pq.Header,
+			Multiple:  pq.Multiple,
 		}
+		for _, o := range pq.Options {
+			sq.Options = append(sq.Options, SnapQuestionOption{Label: o.Label, Description: o.Description})
+		}
+		snap.Question = sq
+	}
+	for _, b := range BuiltinBundles() {
+		sb := SnapBundle{ID: b.ID, Name: b.Name, Description: b.Description, Note: b.Note, Installed: a.bundleInstalled(b)}
+		for _, sk := range b.Skills {
+			sb.Skills = append(sb.Skills, sk.Name)
+		}
+		for name := range b.MCPServers {
+			sb.MCPServers = append(sb.MCPServers, name)
+		}
+		for name := range b.Plugins {
+			sb.Plugins = append(sb.Plugins, name)
+		}
+		sort.Strings(sb.MCPServers)
+		sort.Strings(sb.Plugins)
+		snap.Bundles = append(snap.Bundles, sb)
 	}
 	if a.workspace != nil {
 		for _, t := range a.workspace.Todos.Todos() {
@@ -363,12 +422,29 @@ func (a *App) Snapshot() Snapshot {
 	}
 
 	for _, p := range a.availableProviders() {
-		snap.Providers = append(snap.Providers, SnapProvider{
+		sp := SnapProvider{
 			ID:     string(p),
 			Label:  p.Label(),
 			HasKey: a.hasKey(p),
-			Live:   p != Mock,
-		})
+			Live:   true,
+		}
+		if errText := a.modelFetchErr[p]; errText != "" {
+			sp.FetchErr = errText
+		} else if at, ok := a.modelFetchedAt[p]; ok && !at.IsZero() {
+			sp.FetchAt = at.Format("Jan 2 15:04")
+		}
+		snap.Providers = append(snap.Providers, sp)
+	}
+	if a.modelsRev != a.sentModelsRev {
+		a.sentModelsRev = a.modelsRev
+		if len(a.liveByProvider) > 0 {
+			snap.ModelsByProvider = make(map[string][]string, len(a.liveByProvider))
+			for p, ids := range a.liveByProvider {
+				if len(ids) > 0 {
+					snap.ModelsByProvider[string(p)] = ids
+				}
+			}
+		}
 	}
 	snap.Models = a.ModelChoices(a.CurrentProvider())
 
@@ -381,6 +457,10 @@ func (a *App) Snapshot() Snapshot {
 			hint = "balanced"
 		case EffortHigh:
 			hint = "slowest, deepest"
+		case EffortXHigh:
+			hint = "extra deep (where supported)"
+		case EffortMax:
+			hint = "maximum reasoning (where supported)"
 		}
 		snap.Efforts = append(snap.Efforts, SnapEffort{ID: effortID(e), Label: e.Label(), Hint: hint})
 	}
@@ -445,9 +525,15 @@ func (a *App) SetWorkspace(dir string) error {
 	if l, ok := a.runtime.(*LiveRuntime); ok {
 		l.workspace = ws
 	}
+	/* The new workspace may declare its own MCP servers and plugins. */
+	defaultMCP.Start(ws)
+	defaultPlugins.Start(ws)
 	label := filepath.Base(ws.Root())
 	for _, s := range a.mgr.Tabs {
 		s.Workspace = label
+		/* Pinned project rules belong to the old project; dropping them
+		   lets the new workspace's AGENTS.md load itself on the next prompt. */
+		s.Rules = ""
 	}
 	a.status = "Workspace: " + ws.Root()
 	if err := SaveWorkspace(ws.Root()); err != nil {
@@ -468,7 +554,7 @@ func (a *App) workspaceRoot() string {
 }
 
 // providerReady reports whether the running provider can actually answer. Only
-// a live runtime can; the offline placeholder and the test fixture cannot.
+// a live runtime can; the offline placeholder cannot.
 func (a *App) providerReady() bool {
 	_, ok := a.runtime.(*LiveRuntime)
 	return ok
@@ -551,6 +637,43 @@ func (a *App) approvalPreview(p PendingApproval) (path string, oldLines, newLine
 		// The file moved on, or the old text is gone: show the intended change
 		// instead of pretending the preview matches the disk.
 		return path, splitLines(oldText), splitLines(newText)
+
+	case "multi_edit":
+		// The preview shows the first edited file with every edit to it
+		// applied in order — the before/after the operator is approving.
+		var edits []struct {
+			Path       string `json:"path"`
+			OldText    string `json:"old_text"`
+			NewText    string `json:"new_text"`
+			ReplaceAll bool   `json:"replace_all"`
+		}
+		if json.Unmarshal([]byte(p.Args["edits"]), &edits) != nil || len(edits) == 0 {
+			return "", nil, nil
+		}
+		path = edits[0].Path
+		if a.workspace == nil {
+			return path, splitLines(edits[0].OldText), splitLines(edits[0].NewText)
+		}
+		body, err := a.workspace.ReadRaw(path)
+		if err != nil {
+			return path, splitLines(edits[0].OldText), splitLines(edits[0].NewText)
+		}
+		updated := body
+		applied := false
+		for _, e := range edits {
+			if e.Path != path {
+				continue
+			}
+			next, count, _ := applyEdit(updated, e.OldText, e.NewText, e.ReplaceAll)
+			if count > 0 {
+				updated = next
+				applied = true
+			}
+		}
+		if applied {
+			return path, splitLines(body), splitLines(updated)
+		}
+		return path, splitLines(body), splitLines(edits[0].NewText)
 	}
 	return "", nil, nil
 }
@@ -593,7 +716,7 @@ func skillIDForMode(m Mode) string {
 	case ModePlan:
 		return "plan"
 	case ModeAsk:
-		return "ask"
+		return "build" // Ask retired; its skill id is gone.
 	case ModeReview:
 		return "review"
 	case ModeResearch:
@@ -803,12 +926,16 @@ func ProviderByID(id string) (ProviderID, bool) { return ParseProvider(id) }
 // EffortByID parses an effort id for the GUI.
 func EffortByID(id string) (Effort, bool) {
 	switch id {
-	case "low":
+	case "low", "minimal":
 		return EffortLow, true
 	case "med", "medium":
 		return EffortMedium, true
 	case "high":
 		return EffortHigh, true
+	case "xhigh":
+		return EffortXHigh, true
+	case "max":
+		return EffortMax, true
 	}
 	return EffortMedium, false
 }
@@ -821,7 +948,8 @@ func ModeByID(id string) (Mode, bool) {
 	case "build":
 		return ModeBuild, true
 	case "ask":
-		return ModeAsk, true
+		// Ask was retired; old references read as Build.
+		return ModeBuild, true
 	case "review":
 		return ModeReview, true
 	case "research":

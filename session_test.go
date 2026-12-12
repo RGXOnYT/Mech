@@ -159,9 +159,9 @@ func TestHistoryExcludesToolAndSystemRows(t *testing.T) {
 	id := m.Active
 	s := m.Session(id)
 	s.PushEntry(TranscriptEntry{Kind: EntryUser, Text: "first prompt"})
-	s.PushEntry(TranscriptEntry{Kind: EntryAssistant, Text: "first answer", Simulated: true})
+	s.PushEntry(TranscriptEntry{Kind: EntryAssistant, Text: "first answer"})
 	s.PushEntry(TranscriptEntry{Kind: EntryTool, Text: "write_file src/a.go", Tool: "write_file", Success: true})
-	s.PushEntry(TranscriptEntry{Kind: EntrySystem, Text: "run started (SIMULATED)"})
+	s.PushEntry(TranscriptEntry{Kind: EntrySystem, Text: "run started"})
 	s.PushEntry(TranscriptEntry{Kind: EntryUser, Text: "second prompt"})
 	s.PushEntry(TranscriptEntry{Kind: EntryAssistant, Text: "second answer"})
 	s.PushEntry(TranscriptEntry{Kind: EntryUser, Text: "unanswered"})

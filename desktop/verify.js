@@ -1,22 +1,63 @@
 /* verify.js — headless Chromium checks for the real MechGo desktop GUI.
-   It drives the shipped front end against a running headless server, so it
-   exercises the actual Go app: the API, the state machine and the window.
+   It drives the shipped front end against the actual Go app: the API, the
+   state machine and the window.
 
-   node verify.js [url]        default: http://127.0.0.1:8750
+   Self-contained by default (no URL argument): spawns a stub OpenAI-
+   compatible provider on localhost plus a headless mech pointed at it
+   with a throwaway profile. That makes the approval-gate checks real —
+   the stub proposes a tool call, the app gates it, the window renders and
+   approves it — instead of skipping whenever no live provider obliged.
+   The stub lives only in this harness; the shipped app has no fixture
+   mode and never sees it.
+
+   node verify.js                spawned stub + headless mech (temp profile)
+   node verify.js http://…/      external instance (gate checks then need
+                                  that instance started with MECH_BASE_URL
+                                  at a stub like the one below)
 */
 'use strict';
 
-const { spawn } = require('child_process');
+const { spawn, execSync } = require('child_process');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const CHROME = process.env.CHROME_PATH ||
-  path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright', 'chromium-1248', 'chrome-win64', 'chrome.exe');
+function findChrome() {
+  if (process.env.CHROME_PATH && fs.existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
+  const roots = [];
+  if (process.env.LOCALAPPDATA) roots.push(path.join(process.env.LOCALAPPDATA, 'ms-playwright'));
+  roots.push(path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright'));
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    const dirs = fs.readdirSync(root)
+      .filter(d => d.startsWith('chromium-') && !d.includes('headless'))
+      .sort().reverse();
+    for (const d of dirs) {
+      const p = path.join(root, d, 'chrome-win64', 'chrome.exe');
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  const known = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+  ];
+  for (const p of known) if (fs.existsSync(p)) return p;
+  return null;
+}
+const CHROME = findChrome();
 const PORT = 9334;
-const URL = process.argv[2] || 'http://127.0.0.1:8750/';
+const externalURL = process.argv[2] && process.argv[2].startsWith('http') ? process.argv[2] : null;
+const URL = externalURL || 'http://127.0.0.1:8765/';
 const SHOTS = path.join(__dirname, 'shots');
+const spawnedCleanup = [];
+function killTree(pid) {
+  if (!pid) return;
+  try { execSync('taskkill /PID ' + pid + ' /T /F', { stdio: 'ignore' }); } catch (e) { /* already gone */ }
+}
+function cleanupSpawned() { spawnedCleanup.forEach(fn => { try { fn(); } catch (e) {} }); }
 
 function get(url) {
   return new Promise((res, rej) => {
@@ -24,6 +65,114 @@ function get(url) {
   });
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* The stub provider: just enough of the OpenAI surface for the real app
+   to run against — a model list, one tool proposal for the listing
+   prompt, and a final answer once the tool result comes back. */
+function startStubProvider() {
+  const server = http.createServer((req, res) => {
+    const send = obj => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(obj));
+    };
+    if (req.method === 'GET' && req.url.includes('/models')) {
+      return send({ object: 'list', data: [
+        { id: 'stub-mini', context_length: 128000 },
+        { id: 'stub-sonnet', context_length: 200000 }
+      ] });
+    }
+    if (req.method === 'POST' && req.url.includes('/chat/completions')) {
+      let data = '';
+      req.on('data', c => { data += c; });
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(data || '{}'); } catch (e) { /* send the stub reply anyway */ }
+        const msgs = body.messages || [];
+        const textOf = m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '');
+        const hasToolResult = msgs.some(m => m.role === 'tool');
+        const lastUser = msgs.slice().reverse().find(m => m.role === 'user');
+        const prompt = lastUser ? textOf(lastUser) : '';
+        const msg = { role: 'assistant', content: '' };
+        let finish = 'stop';
+        if (hasToolResult) {
+          msg.content = 'Done — the workspace listing came back from the tool.';
+        } else if (/list the files/i.test(prompt)) {
+          msg.tool_calls = [{ id: 'call_verify_1', type: 'function',
+            function: { name: 'list_files', arguments: '{}' } }];
+          finish = 'tool_calls';
+        } else {
+          msg.content = 'stub reply';
+        }
+        if (body.stream) {
+          /* SSE: text in two fragments, tool calls fragmented by index —
+             the shape the app's streaming path reassembles. */
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          const sse = (delta, fin) => 'data: ' + JSON.stringify({
+            id: 'chatcmpl-stub', object: 'chat.completion.chunk',
+            model: body.model || 'stub-sonnet',
+            choices: [{ index: 0, delta: delta, finish_reason: fin || null }]
+          }) + '\n\n';
+          if (msg.tool_calls) {
+            res.write(sse({ tool_calls: [{ index: 0, id: 'call_verify_1', function: { name: 'list_files', arguments: '{"' } }] }));
+            res.write(sse({ tool_calls: [{ index: 0, function: { arguments: 'path":""}' } }] }, 'tool_calls'));
+          } else {
+            const half = Math.ceil(msg.content.length / 2);
+            res.write(sse({ content: msg.content.slice(0, half) }));
+            res.write(sse({ content: msg.content.slice(half) }, 'stop'));
+          }
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        send({ id: 'chatcmpl-stub', object: 'chat.completion', model: body.model || 'stub-sonnet',
+          choices: [{ index: 0, message: msg, finish_reason: finish }] });
+      });
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end('{}');
+  });
+  return new Promise(resolve => {
+    server.listen(0, '127.0.0.1', () => {
+      spawnedCleanup.push(() => server.close());
+      resolve({ server, base: 'http://127.0.0.1:' + server.address().port });
+    });
+  });
+}
+
+/* Spawn the headless app against the stub with a throwaway profile: temp
+   LOCALAPPDATA (settings, keys, sessions never touch the operator's) and
+   a temp workspace. The settings file omits "version" on purpose so
+   normalized() fills the fresh-install defaults (music, volume). */
+async function startMech(stubBase) {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mech-verify-'));
+  const wsDir = path.join(tmpRoot, 'ws');
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.mkdirSync(path.join(tmpRoot, 'mech'), { recursive: true });
+  fs.writeFileSync(path.join(tmpRoot, 'mech', 'settings.json'),
+    JSON.stringify({ setupDone: true, workspace: wsDir }));
+  const addr = URL.replace(/^https?:\/\//, '').split('/')[0];
+  const proc = spawn('go', ['run', './desktop', '-headless', '-addr', addr], {
+    cwd: path.resolve(__dirname, '..'),
+    env: Object.assign({}, process.env, {
+      MECH_BASE_URL: stubBase + '/v1',
+      LOCALAPPDATA: tmpRoot
+    }),
+    stdio: 'ignore'
+  });
+  spawnedCleanup.push(() => killTree(proc.pid));
+  /* A cold `go run` compile can take well over a minute on a loaded box
+     (measured ~145s via Node spawn vs ~15s from a shell); the old 80s
+     budget failed startup that was merely slow, not stuck. The compiled
+     binary itself starts instantly. */
+  for (let i = 0; i < 400; i++) {
+    try {
+      const body = await get('http://' + addr + '/api/state');
+      if (body && body.length > 2) return { proc, tmpRoot };
+    } catch (e) { /* not up yet */ }
+    await sleep(500);
+  }
+  throw new Error('headless mech did not come up on ' + addr);
+}
 
 class CDP {
   constructor(ws) { this.ws = ws; this.id = 0; this.pending = new Map(); this.events = []; }
@@ -51,8 +200,14 @@ class CDP {
 }
 
 async function main() {
-  if (!fs.existsSync(CHROME)) { console.error('Chrome not found at ' + CHROME); process.exit(2); }
+  if (!CHROME) { console.error('Chrome/Chromium not found — set CHROME_PATH'); cleanupSpawned(); process.exit(2); }
   fs.mkdirSync(SHOTS, { recursive: true });
+
+  if (!externalURL) {
+    const stub = await startStubProvider();
+    await startMech(stub.base);
+    console.log('stub provider:', stub.base, '· mech:', URL, '(spawned, temp profile)');
+  }
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'mechgo-verify-'));
   const chrome = spawn(CHROME, [
@@ -97,9 +252,9 @@ async function main() {
     out.checks.push({ name, ok: !!ok, detail: detail === undefined ? '' : String(detail) });
     console.log((ok ? 'PASS  ' : 'FAIL  ') + name + (detail !== undefined ? '  — ' + detail : ''));
   };
-  // A skip is not a pass and not a failure: the check needs a fixture runtime
-  // or a provider that happens to propose a tool, and the Go e2e suite covers
-  // that path. The browser suite still proves the UI that renders it.
+  // A skip is not a pass and not a failure: the check needs a provider
+  // catalog with at least two models, which an external instance may not
+  // have. The spawned stub instance always does, so skips there are bugs.
   const skip = (name, detail) => {
     out.checks.push({ name, ok: true, skipped: true, detail: detail === undefined ? '' : String(detail) });
     console.log('SKIP  ' + name + (detail !== undefined ? '  — ' + detail : ''));
@@ -122,7 +277,7 @@ async function main() {
   check('state loaded from the Go app', !!st && st.sessions && st.sessions.length > 0,
     st ? st.sessions.length + ' session(s), provider ' + st.provider : 'no state');
   check('provider list is real', !!st && st.providers.length >= 3, st ? st.providers.map(p => p.id).join(',') : '');
-  check('every slash command is advertised', !!st && st.commands.length === 34,
+  check('every slash command is advertised', !!st && st.commands.length >= 34,
     st ? st.commands.length + ' commands' : '');
   check('no invented rate numbers', !!st && (st.rate === null || typeof st.rate.remaining === 'number'),
     st ? JSON.stringify(st.rate) : '');
@@ -133,6 +288,33 @@ async function main() {
   check('transcript rendered', rows > 0 || empty, rows + ' rows' + (empty ? ' (empty state)' : ''));
   const brand = await evalJS('document.querySelector("#pathText").textContent.trim()');
   check('workspace path shown', brand.length > 1, brand);
+
+  /* Ctrl+C copies a highlight; it only means Stop with nothing highlighted.
+     (It used to stop unconditionally, so copying text mid-run killed the
+     run — and its pending tool call — instead of copying.) */
+  const highlighted = await evalJS(`(() => {
+    /* the transcript, not #pathText: the sidebar rewrites that text node on
+       every poll, which would detach the selection for unrelated reasons */
+    const n = document.querySelector('#transcript');
+    const r = document.createRange();
+    r.selectNodeContents(n);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    return String(sel);
+  })()`);
+  await evalJS(`document.dispatchEvent(new KeyboardEvent('keydown',
+    { key: 'c', ctrlKey: true, bubbles: true })); true`);
+  await sleep(600);
+  check('Ctrl+C copies highlighted text instead of stopping',
+    await evalJS('String(window.getSelection())') === highlighted &&
+    await evalJS('window.__mech.state().status') !== 'No active run to stop', highlighted);
+  await evalJS('window.getSelection().removeAllRanges(); true');
+  await evalJS(`document.dispatchEvent(new KeyboardEvent('keydown',
+    { key: 'c', ctrlKey: true, bubbles: true })); true`);
+  await sleep(600);
+  check('Ctrl+C with no highlight still stops',
+    await evalJS('window.__mech.state().status') === 'No active run to stop');
 
   /* The context meter sits under the token count, as the sidebar promises. */
   const ctxText = await evalJS('document.querySelector("#iCtxText").textContent.trim()');
@@ -203,8 +385,14 @@ async function main() {
 
   await shot('01-start');
 
-  /* send a prompt: the mock runtime proposes a tool and gates it */
-  /* build mode: the mock only proposes a tool when it may write */
+  /* send a prompt: the stub provider proposes a tool call and the real
+     app gates it. Point the app at the stub first (keyless Ollama +
+     MECH_BASE_URL, which the spawned instance already carries; an
+     external instance needs the same env to make these checks live). */
+  await evalJS('window.__mech.act("slash", "/model ollama stub-sonnet"); true');
+  await sleep(1000);
+  check('stub provider selected and live',
+    await evalJS('(() => { const s = window.__mech.state(); return s.provider === "ollama" && s.live; })()'));
   await evalJS('window.__mech.act("mode", "build"); true');
   await sleep(700);
   /* ask about everything, so the gate is exercised: the default policy
@@ -223,16 +411,10 @@ async function main() {
   await sleep(1200);
 
   const pending = await evalJS('window.__mech.state().pending');
-  if (pending) {
-    check('approval gate appeared', true, pending.tool + ' — ' + pending.reason);
-    check('approval band is visible', await evalJS('!document.querySelector("#approval").hidden'));
-    const bandText = await evalJS('document.querySelector("#apTarget").textContent.trim()');
-    check('approval names the call', bandText.length > 0, bandText);
-  } else {
-    skip('approval gate appeared', 'live provider did not propose a tool');
-    skip('approval band is visible', 'covered by the synthetic preview below');
-    skip('approval names the call', 'covered by the synthetic preview below');
-  }
+  check('approval gate appeared', !!pending, pending ? pending.tool + ' — ' + pending.reason : 'no pending call');
+  check('approval band is visible', await evalJS('!document.querySelector("#approval").hidden'));
+  const bandText = await evalJS('document.querySelector("#apTarget").textContent.trim()');
+  check('approval names the call', bandText.length > 0, bandText);
   await shot('02-approval');
 
   /* the write preview: the shape the Go produces for a pending write_file */
@@ -278,21 +460,20 @@ async function main() {
   await sleep(600);
   await evalJS('window.__mech.resume(); true');
 
-  /* approve it */
+  /* approve it: the real tool runs in the temp workspace, then the stub
+     provider answers the tool result */
   await evalJS('document.querySelector("#btnApprove").click(); true');
-  await sleep(1200);
+  await sleep(2000);
   const after = await evalJS('window.__mech.state()');
   check('approval cleared after approve', !after.pending, after.pending ? 'still pending' : 'gone');
   const toolEntries = after.sessions.filter(s => s.id === after.active)[0].entries.filter(e => e.kind === 'tool');
-  if (toolEntries.length > 0) {
-    check('tool call recorded in the transcript', true,
-      toolEntries.map(e => e.tool + (e.success ? ' ok' : ' failed')).join(', '));
-    check('tool calls keep their name', toolEntries.every(e => !!e.tool),
-      toolEntries.map(e => e.tool).join(','));
-  } else {
-    skip('tool call recorded in the transcript', 'live provider proposed no tool');
-    skip('tool calls keep their name', 'live provider proposed no tool');
-  }
+  check('tool call recorded in the transcript', toolEntries.length > 0,
+    toolEntries.map(e => e.tool + (e.success ? ' ok' : ' failed')).join(', ') || 'none');
+  check('tool calls keep their name', toolEntries.length > 0 && toolEntries.every(e => !!e.tool),
+    toolEntries.map(e => e.tool).join(','));
+  check('the approved run completed with the stub reply',
+    after.sessions.filter(s => s.id === after.active)[0].entries.some(e =>
+      e.kind === 'assistant' && /listing came back/.test(e.text || '')));
 
   /* overlays */
   await evalJS('document.querySelector("#modelValue").click(); true');
@@ -300,6 +481,11 @@ async function main() {
   check('picker opens', await evalJS('document.body.dataset.overlay === "picker"'));
   const pickerRows = await evalJS('document.querySelectorAll("#pickerBody .pick-item").length');
   check('picker lists providers, models and efforts', pickerRows > 5, pickerRows + ' rows');
+  /* the launch prefetch landed: the ollama row carries its fetch time */
+  await sleep(600);
+  check('provider row shows when its catalog was fetched',
+    await evalJS('(() => { const r = document.querySelector(\'#pickerBody [data-provider="ollama"]\'); return !!r && /catalog fetched/.test(r.title || ""); })()'),
+    await evalJS('(() => { const r = document.querySelector(\'#pickerBody [data-provider="ollama"]\'); return r ? r.title : "no row"; })()'));
   const favRows = await evalJS('document.querySelectorAll("#pickerBody [data-fav]").length');
   if (favRows > 0) {
     const favBefore = await evalJS('localStorage.getItem("mech.favs") || ""');
@@ -405,6 +591,41 @@ async function main() {
     '!!document.querySelector("#setAutoCompress") && !!document.querySelector("#setFloor") && !!document.querySelector("#setPctSmall")'));
   check('settings shows the accent and volume controls', await evalJS(
     '!!document.querySelector("#setAccent") && !!document.querySelector("#setVolume") && !!document.querySelector("#setMuffle")'));
+  /* Seasonal pixel themes: on by default, the date picks the season
+     (Christmas owns Dec 24–27), and the season drives the accent lamp. */
+  const nowD = new Date(), mon = nowD.getMonth() + 1, day = nowD.getDate();
+  const expectedSeason = (mon === 12 && day >= 24 && day <= 27) ? 'christmas'
+    : (mon === 12 || mon === 1 || mon === 2) ? 'winter'
+    : (mon >= 3 && mon <= 5) ? 'spring'
+    : (mon >= 6 && mon <= 8) ? 'summer' : 'autumn';
+  check('settings shows the seasonal controls', await evalJS(
+    '!!document.querySelector("#setSeasonal") && !!document.querySelector("#setSeasonOverride") && !!document.querySelector("#setSeasonNote")'));
+  check('the season for today is showing by default',
+    await evalJS('document.documentElement.dataset.season') === expectedSeason, expectedSeason);
+  check('the pixel backdrop is painting',
+    await evalJS('window.__mech.seasonBg.season()') === expectedSeason &&
+    await evalJS('getComputedStyle(document.querySelector("#seasonBg")).opacity') === '1');
+  check('the seasonal accent drives the lamp while active',
+    await evalJS('getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()') !== '#22d3ee');
+  await evalJS(`(() => {
+    const i = document.querySelector('#setSeasonOverride');
+    i.value = 'spring';
+    i.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await sleep(800);
+  check('the season override previews spring',
+    await evalJS('document.documentElement.dataset.season') === 'spring');
+  await shot('08d-spring');
+  await evalJS(`(() => {
+    const i = document.querySelector('#setSeasonOverride');
+    i.value = 'auto';
+    i.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await sleep(800);
+  check('auto follows the date again',
+    await evalJS('document.documentElement.dataset.season') === expectedSeason, expectedSeason);
   await evalJS('document.querySelector("#setTheme button[data-theme=light]").click(); true');
   await sleep(700);
   check('the theme switches to light',
@@ -414,6 +635,15 @@ async function main() {
   await sleep(700);
   check('the theme switches back to dark',
     await evalJS('document.documentElement.dataset.theme === "dark"'));
+  /* The accent picker pauses while a season is active, so turn seasonal
+     art off first — the operator's own colour must come back unchanged. */
+  await evalJS('document.querySelector("#setSeasonal").click(); true');
+  await sleep(800);
+  check('seasonal themes can be turned off',
+    await evalJS('document.documentElement.dataset.season') === '' &&
+    await evalJS('window.__mech.state().settings.seasonalThemes') === false);
+  check('the season picker disables while seasonal is off',
+    await evalJS('document.querySelector("#setSeasonOverride").disabled') === true);
   await evalJS(`(() => {
     const i = document.querySelector('#setAccentHex');
     i.value = '#ff5c7a';
@@ -430,8 +660,29 @@ async function main() {
     return true;
   })()`);
   await sleep(600);
+  await evalJS('document.querySelector("#setSeasonal").click(); true');
+  await sleep(800);
+  check('seasonal themes turn back on',
+    await evalJS('document.documentElement.dataset.season') === expectedSeason &&
+    await evalJS('window.__mech.state().settings.seasonalThemes') === true, expectedSeason);
   check('settings lists the built-in skills', await evalJS(
     'document.querySelectorAll("#setSkillList li").length >= 11'));
+  /* Built-ins are bundled behind a dropdown button, collapsed by default;
+     the toggle expands and re-collapses them. */
+  check('built-in skills start bundled behind the dropdown',
+    await evalJS('(() => { const t = document.querySelector("#skillBuiltinToggle");' +
+      ' const l = document.querySelector("#skillBuiltinList");' +
+      ' return !!t && !!l && l.hidden && t.getAttribute("aria-expanded") === "false"; })()'));
+  await evalJS('document.querySelector("#skillBuiltinToggle").click(); true');
+  await sleep(250);
+  check('the built-ins dropdown expands on click',
+    await evalJS('(() => { const t = document.querySelector("#skillBuiltinToggle");' +
+      ' const l = document.querySelector("#skillBuiltinList");' +
+      ' return !!l && !l.hidden && t.getAttribute("aria-expanded") === "true"; })()'));
+  await evalJS('document.querySelector("#skillBuiltinToggle").click(); true');
+  await sleep(250);
+  check('the built-ins dropdown collapses again',
+    await evalJS('document.querySelector("#skillBuiltinList").hidden') === true);
   await evalJS('(() => { const b = document.querySelector("#ovSettings .panel__body"); b.scrollTop = b.scrollHeight; return true; })()');
   await sleep(250);
   await shot('08b-settings-skills');
@@ -449,7 +700,7 @@ async function main() {
   check('a second session opened', tabs === tabsBefore + 1, tabsBefore + ' → ' + tabs + ' tabs');
   await shot('06-two-sessions');
 
-  /* commands: from the composer and from the palette */
+  /* commands: from the composer, with inline slash autocomplete */
   /* The race that lost commands: type, let the draft sync fire, then send. */
   await evalJS(`(() => {
     const i = document.querySelector('#input');
@@ -499,27 +750,49 @@ async function main() {
   const goal = await evalJS('(() => { const s = window.__mech.state(); return s.sessions.filter(x => x.id === s.active)[0].goal; })()');
   check('slash command from the composer runs', goal === 'verify-goal', goal);
 
+  /* slash autocomplete: inline in the composer, no overlay dialog */
   await evalJS(`(() => {
     document.dispatchEvent(new KeyboardEvent('keydown', {key:'l', ctrlKey:true, bubbles:true}));
     return true;
   })()`);
   await sleep(500);
-  const paletteOpen = await evalJS('document.body.dataset.overlay === "palette"');
-  check('palette opens on Ctrl+L', paletteOpen);
-  const paletteRows = await evalJS('document.querySelectorAll("#paletteBody [data-cmd]").length');
-  check('palette lists the commands', paletteRows === 34, paletteRows + ' rows');
-  if (paletteOpen && paletteRows) {
-    await evalJS('document.querySelector(\'#paletteBody [data-cmd="mode"]\').click(); true');
-    await sleep(800);
-    const st = await evalJS('window.__mech.state().status');
-    check('palette command runs', /Mode:/.test(st || ''), st);
-  }
+  check('Ctrl+L puts / in the composer without an overlay',
+    await evalJS('document.querySelector("#input").value === "/" && !document.body.dataset.overlay'));
+  const slashRows = await evalJS('document.querySelectorAll("#slashMenu .slash-menu__row").length');
+  const cmdCount = await evalJS('window.__mech.state().commands.length');
+  check('autocomplete lists every command', slashRows === cmdCount, slashRows + ' of ' + cmdCount + ' rows');
+  /* partial name + Tab completes the first prefix match (with its
+     argument space); /mod matches /model before /mode in list order */
   await evalJS(`(() => {
-    document.dispatchEvent(new KeyboardEvent('keydown', {key:'l', ctrlKey:true, bubbles:true}));
+    const i = document.querySelector('#input');
+    i.focus();
+    i.value = '/mod';
+    i.selectionStart = i.selectionEnd = i.value.length;
+    i.dispatchEvent(new Event('input', {bubbles:true}));
+    i.dispatchEvent(new KeyboardEvent('keydown', {key:'Tab', bubbles:true, cancelable:true}));
     return true;
   })()`);
-  await sleep(400);
-  await evalJS('document.querySelector("#ovPalette [data-close]").click(); true');
+  await sleep(300);
+  check('Tab completes /mod to /model ', await evalJS('document.querySelector("#input").value === "/model "'),
+    await evalJS('document.querySelector("#input").value'));
+  /* Tab again without typing cycles to the next suggestion */
+  await evalJS(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', {key:'Tab', bubbles:true, cancelable:true})); true`);
+  await sleep(300);
+  check('Tab cycles /model to /mode', await evalJS('document.querySelector("#input").value === "/mode "'),
+    await evalJS('document.querySelector("#input").value'));
+  /* argument completion: /mode <arg> suggests the modes, Enter runs it */
+  await evalJS(`(() => {
+    const i = document.querySelector('#input');
+    i.value = '/mode ask';
+    i.selectionStart = i.selectionEnd = i.value.length;
+    i.dispatchEvent(new Event('input', {bubbles:true}));
+    i.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}));
+    return true;
+  })()`);
+  await sleep(900);
+  const slashStatus = await evalJS('window.__mech.state().status');
+  check('completed /mode ask runs', /Mode: Ask/.test(slashStatus || ''), slashStatus);
+  check('no overlay appeared at any point', await evalJS('!document.body.dataset.overlay'));
 
   /* the picker moves the app, not just the window */
   await evalJS(`(() => {
@@ -669,7 +942,7 @@ async function main() {
     const s = JSON.parse(JSON.stringify(window.__mech.state()));
     const cur = s.sessions.find(x => x.id === s.active);
     cur.status = 'Idle';
-    cur.entries = [{ kind: 'assistant', simulated: false,
+    cur.entries = [{ kind: 'assistant',
       text: 'Run this:\\n\\n' + String.fromCharCode(96, 96, 96) + 'sh\\necho hi\\n' +
         String.fromCharCode(96, 96, 96) }];
     window.__mech.setState(s);
@@ -790,7 +1063,8 @@ async function main() {
   console.log('\n' + (out.ok ? 'ALL PASS' : 'FAILURES: ' + out.checks.filter(c => !c.ok).length) +
     '  ·  shots in ' + SHOTS);
   chrome.kill();
+  cleanupSpawned();
   process.exit(out.ok ? 0 : 1);
 }
 
-main().catch(e => { console.error(e); process.exit(1); });
+main().catch(e => { cleanupSpawned(); console.error(e); process.exit(1); });

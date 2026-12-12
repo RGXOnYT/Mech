@@ -1,7 +1,10 @@
 package mech
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 )
 
 // Focus is which overlay, if any, owns the keyboard.
@@ -43,8 +46,11 @@ type Command struct {
 	History  []Turn
 	Images   []ChatImage
 	Provider ProviderID
-	CallID   string
-	Reason   string
+	// Quiet marks a background model fetch (launch prefetch): store the
+	// list without opening the picker or stealing focus.
+	Quiet  bool
+	CallID string
+	Reason string
 }
 
 // App holds all the app state and the logic that does not need I/O.
@@ -70,9 +76,29 @@ type App struct {
 	apiKeyBuf string
 	apiKeyFor ProviderID
 
-	liveProvider  ProviderID
-	liveModels    []string
+	// liveByProvider holds each connected provider's fetched model list,
+	// filled at launch (BootCommands) and on picker visits. One slot for
+	// every provider — a single shared list is why switching showed the
+	// 4 built-ins until the provider was clicked again.
+	liveByProvider map[ProviderID][]string
+	// modelCache is the on-disk mirror of liveByProvider (plus reported
+	// windows/efforts), hydrated at boot so the picker is instant while
+	// the launch prefetch is still in flight (modelcache.go).
+	modelCache    ModelCache
 	modelsLoading bool
+	// modelFetchErr/FetchedAt remember how each provider's last catalog
+	// fetch went, so the picker can say "401" instead of silently showing
+	// built-in models as if they were the real catalog.
+	modelFetchErr  map[ProviderID]string
+	modelFetchedAt map[ProviderID]time.Time
+	// modelsRev bumps on every stored catalog; sentModelsRev is the rev
+	// the last Snapshot shipped. Snapshots include ModelsByProvider only
+	// when the rev moved, so the 250ms poll does not resend every
+	// provider's whole catalog each time.
+	modelsRev     int
+	sentModelsRev int
+	// modelEfforts holds live-reported effort levels per "provider/model".
+	modelEfforts map[string][]Effort
 	// modelContexts holds context windows the provider reported with its
 	// model list, keyed "provider/model". A reported number beats a guessed
 	// one; the map is merged across fetches.
@@ -112,15 +138,19 @@ type App struct {
 func NewApp(runtime Runtime, ws *Workspace, workspaceLabel string) *App {
 	mgr := NewSessionManager(workspaceLabel)
 	a := &App{
-		mgr:           mgr,
-		runtime:       runtime,
-		workspace:     ws,
-		focus:         FocusComposer,
-		policy:        ApprovalPolicyBalanced(),
-		prefs:         DefaultUIPrefs(),
-		settings:      DefaultSettings(),
-		runtimeSwap:   make(chan struct{}),
-		modelContexts: map[string]int{},
+		mgr:            mgr,
+		runtime:        runtime,
+		workspace:      ws,
+		focus:          FocusComposer,
+		policy:         ApprovalPolicyBalanced(),
+		prefs:          DefaultUIPrefs(),
+		settings:       DefaultSettings(),
+		runtimeSwap:    make(chan struct{}),
+		modelContexts:  map[string]int{},
+		liveByProvider: map[ProviderID][]string{},
+		modelEfforts:   map[string][]Effort{},
+		modelFetchErr:  map[ProviderID]string{},
+		modelFetchedAt: map[ProviderID]time.Time{},
 	}
 	a.pickerIdx[2] = 1
 	return a
@@ -138,7 +168,17 @@ func (a *App) ApplySettings(s Settings) {
 		Accent:   a.settings.Accent,
 		Compact:  a.settings.Compact,
 		FontSize: a.settings.FontSize,
-		Layout:   "wide",
+		Layout:   a.settings.Layout,
+	}
+	if a.prefs.Layout == "" {
+		a.prefs.Layout = "wide"
+	}
+	if s.ApprovalMode != "" {
+		tools := make(map[string]bool, len(s.ApprovalTools))
+		for k, v := range s.ApprovalTools {
+			tools[k] = v
+		}
+		a.policy = ApprovalPolicy{Mode: ParseApprovalMode(s.ApprovalMode), Tools: tools}
 	}
 	if rt, ok := a.runtime.(*LiveRuntime); ok {
 		rt.SetCompression(CompressionSettingsOf(a.settings))
@@ -290,6 +330,7 @@ func (a *App) SetApprovalMode(m ApprovalMode) {
 	default:
 		a.policy = ApprovalPolicyZero()
 	}
+	a.persistApproval()
 	a.status = "Approvals: " + a.policy.Mode.Label()
 }
 
@@ -304,7 +345,25 @@ func (a *App) SetToolAllowed(tool string, allowed bool) {
 	if a.policy.Mode != ApprovalCustom {
 		a.policy.Mode = ApprovalCustom
 	}
+	a.persistApproval()
 	a.status = "Approvals: custom · " + tool + " " + map[bool]string{true: "approved", false: "asks"}[allowed]
+}
+
+// persistApproval writes the live policy into settings (and mirrors it
+// into the in-memory copy the snapshot serves), so approvals survive a
+// restart instead of resetting to the constructor default every launch.
+func (a *App) persistApproval() {
+	tools := make(map[string]bool, len(a.policy.Tools))
+	for k, v := range a.policy.Tools {
+		tools[k] = v
+	}
+	mode := strings.ToLower(a.policy.Mode.Label())
+	_ = UpdateSettings(func(s *Settings) {
+		s.ApprovalMode = mode
+		s.ApprovalTools = tools
+	})
+	a.settings.ApprovalMode = mode
+	a.settings.ApprovalTools = tools
 }
 
 // SetRuntime swaps the runtime and bumps runtimeGen so the host re-subscribes.
@@ -361,8 +420,8 @@ func (a *App) WorkspaceLabel() string {
 // CurrentModel is the model id in use, for the picker to preselect.
 func (a *App) CurrentModel() string { return a.runtimeLabel() }
 
-// LiveFor reports whether the live list belongs to this provider.
-func (a *App) LiveFor(p ProviderID) bool { return a.liveProvider == p }
+// LiveFor reports whether a fetched list belongs to this provider.
+func (a *App) LiveFor(p ProviderID) bool { return len(a.liveByProvider[p]) > 0 }
 
 // Manager exposes the session manager.
 func (a *App) Manager() *SessionManager { return a.mgr }
@@ -391,13 +450,148 @@ func (a *App) APIKeyBuf() string { return a.apiKeyBuf }
 // ModelsLoading reports an in-flight model fetch.
 func (a *App) ModelsLoading() bool { return a.modelsLoading }
 
-// ModelChoices returns the model list for the drafted provider: the live list
-// when we have one for it, else the built-in fallback. Never empty.
+// ModelChoices returns the model list for p: its live-fetched list when we
+// have one, else the built-in fallback.
 func (a *App) ModelChoices(p ProviderID) []string {
-	if a.liveProvider == p && len(a.liveModels) > 0 {
-		return a.liveModels
+	if live := a.liveByProvider[p]; len(live) > 0 {
+		return live
 	}
 	return p.BuiltinModels()
+}
+
+// BootCommands asks the host to live-fetch models for every provider with a
+// saved key, quietly (no picker stealing focus). Run once at launch so the
+// picker never opens on the built-in fallback for a connected provider.
+func (a *App) BootCommands() []Command {
+	return bootCommandsFor(LoadAllKeys())
+}
+
+// bootCommandsFor is BootCommands over an explicit key set, so the launch
+// prefetch can be tested without the operator's real key store.
+func bootCommandsFor(keys map[ProviderID]string) []Command {
+	var cmds []Command
+	for _, p := range AllProviders {
+		// Every connected provider: a saved key for the hosted ones, and
+		// every keyless one (a local daemon is connected by being there).
+		if keys[p] != "" || !p.NeedsKey() {
+			cmds = append(cmds, Command{Kind: EffectFetchModels, Provider: p, Quiet: true})
+		}
+	}
+	return cmds
+}
+
+// ApplyModelCache hydrates the picker from the saved catalogs. Entries the
+// app already fetched this session win; the cache only fills gaps. The
+// launch prefetch still runs and overwrites anything stale.
+func (a *App) ApplyModelCache(c ModelCache) {
+	if len(c) == 0 {
+		return
+	}
+	a.modelsRev++
+	if a.liveByProvider == nil {
+		a.liveByProvider = map[ProviderID][]string{}
+	}
+	if a.modelContexts == nil {
+		a.modelContexts = map[string]int{}
+	}
+	if a.modelEfforts == nil {
+		a.modelEfforts = map[string][]Effort{}
+	}
+	if a.modelCache == nil {
+		a.modelCache = ModelCache{}
+	}
+	windows := map[string]int{}
+	efforts := map[string][]Effort{}
+	for p, infos := range c {
+		a.modelCache[p] = append([]ModelInfo(nil), infos...)
+		if len(a.liveByProvider[p]) == 0 {
+			ids := make([]string, 0, len(infos))
+			for _, m := range infos {
+				if m.ID != "" {
+					ids = append(ids, m.ID)
+				}
+			}
+			if len(ids) > 0 {
+				a.liveByProvider[p] = ids
+			}
+		}
+		for _, m := range infos {
+			key := modelKey(p, m.ID)
+			if m.Context > 0 {
+				if _, ok := a.modelContexts[key]; !ok {
+					a.modelContexts[key] = m.Context
+				}
+				windows[key] = a.modelContexts[key]
+			}
+			if len(m.Efforts) > 0 {
+				if _, ok := a.modelEfforts[key]; !ok {
+					a.modelEfforts[key] = m.Efforts
+				}
+				efforts[key] = a.modelEfforts[key]
+			}
+		}
+	}
+	if rt, ok := a.runtime.(*LiveRuntime); ok {
+		rt.SetContextWindows(windows)
+		rt.SetModelEfforts(efforts)
+	}
+}
+
+// persistModelCache saves provider p's current catalog (ids with their
+// reported windows/efforts) to the on-disk cache, best-effort: a failed
+// write only costs the next launch its head start.
+func (a *App) persistModelCache(p ProviderID) {
+	ids := a.liveByProvider[p]
+	if len(ids) == 0 {
+		return
+	}
+	infos := make([]ModelInfo, 0, len(ids))
+	for _, id := range ids {
+		key := modelKey(p, id)
+		infos = append(infos, ModelInfo{
+			ID:      id,
+			Context: a.modelContexts[key],
+			Efforts: a.modelEfforts[key],
+		})
+	}
+	if a.modelCache == nil {
+		a.modelCache = ModelCache{}
+	}
+	a.modelCache[p] = infos
+	_ = SaveModelCache(a.modelCache)
+}
+
+// SupportedEfforts returns the live-reported effort levels for a model, or
+// nil when the provider reported none (unknown = all levels offered).
+func (a *App) SupportedEfforts(p ProviderID, model string) []Effort {
+	return a.modelEfforts[modelKey(p, model)]
+}
+
+// clampEffortFor moves e to the nearest level the model reported supporting.
+func (a *App) clampEffortFor(p ProviderID, model string, e Effort) Effort {
+	sup := a.SupportedEfforts(p, model)
+	if len(sup) == 0 {
+		return e
+	}
+	for _, s := range sup {
+		if s == e {
+			return e
+		}
+	}
+	best := sup[0]
+	for _, s := range sup {
+		d, bd := int(s)-int(e), int(best)-int(e)
+		if d < 0 {
+			d = -d
+		}
+		if bd < 0 {
+			bd = -bd
+		}
+		if d < bd {
+			best = s
+		}
+	}
+	return best
 }
 
 // CurrentProvider is the provider in use.
@@ -420,14 +614,28 @@ func (a *App) SetModels(p ProviderID, models []string, fetchErr error) {
 	a.SetModelInfo(p, infos, fetchErr)
 }
 
-// SetModelInfo applies a fetched list and the context windows the provider
-// reported with it. The windows are what make the context meter honest for a
-// model whose family name is not enough (OpenRouter reports 1M for models the
-// id table would call 128k).
+// SetModelInfo applies a fetched list and opens the picker on Model.
 func (a *App) SetModelInfo(p ProviderID, infos []ModelInfo, fetchErr error) {
+	a.setModelInfo(p, infos, fetchErr, true)
+}
+
+// SetModelInfoQuiet stores a fetched list without touching the picker —
+// the launch prefetch path.
+func (a *App) SetModelInfoQuiet(p ProviderID, infos []ModelInfo, fetchErr error) {
+	a.setModelInfo(p, infos, fetchErr, false)
+}
+
+func (a *App) setModelInfo(p ProviderID, infos []ModelInfo, fetchErr error, openPicker bool) {
 	a.modelsLoading = false
+	if a.liveByProvider == nil {
+		a.liveByProvider = map[ProviderID][]string{}
+	}
+	if a.modelEfforts == nil {
+		a.modelEfforts = map[string][]Effort{}
+	}
 	models := make([]string, 0, len(infos))
 	windows := map[string]int{}
+	efforts := map[string][]Effort{}
 	for _, m := range infos {
 		if m.ID == "" {
 			continue
@@ -436,22 +644,40 @@ func (a *App) SetModelInfo(p ProviderID, infos []ModelInfo, fetchErr error) {
 		if m.Context > 0 {
 			windows[modelKey(p, m.ID)] = m.Context
 		}
+		if len(m.Efforts) > 0 {
+			efforts[modelKey(p, m.ID)] = m.Efforts
+		}
 	}
 	if fetchErr != nil {
-		a.status = fetchErr.Error() + " — showing built-in models"
-		a.liveModels = nil
-		a.liveProvider = ""
-		a.openPickerOn(1)
+		if a.modelFetchErr == nil {
+			a.modelFetchErr = map[ProviderID]string{}
+		}
+		a.modelFetchErr[p] = fetchErr.Error()
+		if openPicker {
+			a.status = fetchErr.Error() + " — showing built-in models"
+			a.openPickerOn(1)
+		}
 		return
 	}
+	if a.modelFetchErr == nil {
+		a.modelFetchErr = map[ProviderID]string{}
+	}
+	if a.modelFetchedAt == nil {
+		a.modelFetchedAt = map[ProviderID]time.Time{}
+	}
+	delete(a.modelFetchErr, p)
+	a.modelFetchedAt[p] = time.Now()
 	if len(models) == 0 {
-		a.status = p.Label() + " returned no models"
-		a.liveModels = nil
-		a.liveProvider = ""
+		delete(a.liveByProvider, p)
+		if openPicker {
+			a.status = p.Label() + " returned no models"
+		}
 	} else {
-		a.liveProvider = p
-		a.liveModels = models
-		a.status = fmt.Sprintf("%d models fetched from %s", len(models), p.Label())
+		a.liveByProvider[p] = models
+		a.modelsRev++
+		if openPicker {
+			a.status = fmt.Sprintf("%d models fetched from %s", len(models), p.Label())
+		}
 	}
 	if a.modelContexts == nil {
 		a.modelContexts = map[string]int{}
@@ -459,10 +685,19 @@ func (a *App) SetModelInfo(p ProviderID, infos []ModelInfo, fetchErr error) {
 	for k, v := range windows {
 		a.modelContexts[k] = v
 	}
+	for k, v := range efforts {
+		a.modelEfforts[k] = v
+	}
 	if rt, ok := a.runtime.(*LiveRuntime); ok {
 		rt.SetContextWindows(windows)
+		rt.SetModelEfforts(efforts)
 	}
-	a.openPickerOn(1)
+	// Mirror a successful fetch to the on-disk cache so the next launch
+	// opens on this list while its own prefetch is still in flight.
+	a.persistModelCache(p)
+	if openPicker {
+		a.openPickerOn(1)
+	}
 }
 
 // openPickerOn moves focus to an already-open picker section without
@@ -478,7 +713,7 @@ func (a *App) openPickerOn(section int) {
 func (a *App) openPicker() {
 	presets := a.availableProviders()
 	a.pickerPreset = a.CurrentProvider()
-	if a.pickerPreset == Mock || a.pickerPreset == Offline || len(presets) == 0 {
+	if a.pickerPreset == Offline || len(presets) == 0 {
 		if len(presets) > 0 {
 			a.pickerPreset = presets[0]
 		}
@@ -529,7 +764,7 @@ func (a *App) PickerDraft() (ProviderID, string, Effort) {
 	// (the running provider is promoted to the front), so a stored row
 	// number can point at a different provider after an apply.
 	preset := a.pickerPreset
-	if preset == Mock || preset == Offline {
+	if preset == Offline {
 		preset = presets[0]
 	} else {
 		found := false
@@ -576,7 +811,11 @@ func (a *App) clampModelIdx(preset ProviderID, models []string) int {
 func (a *App) pickerProviderChanged() []Command {
 	preset, _, _ := a.PickerDraft()
 	a.pickerIdx[1] = 0
-	if preset == Mock || preset == Offline {
+	if preset == Offline {
+		a.modelsLoading = false
+		return nil
+	}
+	if len(a.liveByProvider[preset]) > 0 { // prefetched at launch: no refetch
 		a.modelsLoading = false
 		return nil
 	}
@@ -586,13 +825,12 @@ func (a *App) pickerProviderChanged() []Command {
 
 // availableProviders lists the providers the picker can show. The running
 // provider is always first, then every preset in menu order. Choosing one
-// without a key is not a dead end: applying it opens the key prompt. Mock is
-// never offered — it is a test fixture, not a product choice — and Offline is
-// the empty state rather than a destination.
+// without a key is not a dead end: applying it opens the key prompt. Offline
+// is the empty state rather than a destination.
 func (a *App) availableProviders() []ProviderID {
 	cur := a.CurrentProvider()
 	out := make([]ProviderID, 0, len(AllProviders)+1)
-	if cur != Mock && cur != Offline {
+	if cur != Offline {
 		out = append(out, cur)
 	}
 	for _, p := range AllProviders {
@@ -646,6 +884,7 @@ func (a *App) PickerReady() bool {
 // ApplyPicker commits the picker selection and returns the effects to run.
 func (a *App) ApplyPicker() []Command {
 	preset, model, effort := a.PickerDraft()
+	effort = a.clampEffortFor(preset, model, effort)
 	a.setEffort(effort)
 	if preset.NeedsKey() && !a.hasKey(preset) {
 		a.apiKeyFor = preset
@@ -680,8 +919,8 @@ func (a *App) ApplyPicker() []Command {
 
 // rememberTarget persists the currently selected provider/model/effort so
 // the next launch boots on the same target (Hermes-style model config).
-// Mock and offline targets are not selections a live session made, so they
-// are never saved — a test run cannot clobber the operator's real choice.
+// Offline targets are not selections a live session made, so they are never
+// saved.
 func (a *App) rememberTarget() {
 	t, ok := a.runtime.(interface{ Target() LiveTarget })
 	if !ok {
@@ -699,6 +938,10 @@ func (a *App) rememberTarget() {
 }
 
 func (a *App) setEffort(e Effort) {
+	if t, ok := a.runtime.(interface{ Target() LiveTarget }); ok {
+		tgt := t.Target()
+		e = a.clampEffortFor(tgt.Preset, tgt.Model, e)
+	}
 	if r, ok := a.runtime.(interface{ SetEffort(Effort) }); ok {
 		r.SetEffort(e)
 	}
@@ -737,20 +980,28 @@ func (a *App) ApplyEvent(e Event) []Command {
 	case EvAssistantDelta:
 		// Merge into the last assistant row so a streamed reply reads as one
 		// block instead of a column of fragments.
-		if n := len(s.Transcript); n > 0 && s.Transcript[n-1].Kind == EntryAssistant &&
-			s.Transcript[n-1].Simulated == e.Simulated {
+		if n := len(s.Transcript); n > 0 && s.Transcript[n-1].Kind == EntryAssistant {
 			s.Transcript[n-1].Text += e.Text
 		} else {
-			s.PushEntry(TranscriptEntry{Kind: EntryAssistant, Text: e.Text, Simulated: e.Simulated})
+			s.PushEntry(TranscriptEntry{Kind: EntryAssistant, Text: e.Text})
 		}
 	case EvToolProposed, EvToolStarted, EvApprovalRequired:
 		if e.Kind == EvApprovalRequired {
 			if e.Tool == "questionnaire" {
 				// The agent is asking a question, not asking for a tool.
-				s.PendingQuestion = &PendingQuestion{
+				pq := &PendingQuestion{
 					CallID:    e.CallID,
 					Questions: e.Args["questions"],
+					Header:    e.Args["header"],
+					Multiple:  e.Args["multiple"] == "true",
 				}
+				if raw := e.Args["options"]; raw != "" {
+					var opts []QuestionOption
+					if err := json.Unmarshal([]byte(raw), &opts); err == nil {
+						pq.Options = opts
+					}
+				}
+				s.PendingQuestion = pq
 				s.Status = StatusNeedsInput
 				return nil
 			}
@@ -770,7 +1021,7 @@ func (a *App) ApplyEvent(e Event) []Command {
 		}
 	case EvToolOutput:
 		s.PushEntry(TranscriptEntry{Kind: EntryTool, Tool: e.Tool, Text: clipTranscriptText(e.Text),
-			Simulated: e.Simulated, Success: true})
+			Success: true})
 	case EvToolFinished:
 		s.PendingApprovals = removeApproval(s.PendingApprovals, e.CallID)
 		s.PushEntry(TranscriptEntry{Kind: EntryTool, Tool: e.Tool, Summary: e.Summary, Success: e.Success})

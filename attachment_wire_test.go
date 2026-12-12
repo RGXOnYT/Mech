@@ -104,7 +104,7 @@ func TestBuildJobDoesNotRepeatThePromptBesideAnImage(t *testing.T) {
 // sent one turn earlier: history rebuilds them from the stored transcript.
 func TestHistoryReplaysAttachments(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	if _, err := a.Attach("shot.png", "image/png", []byte("\x89PNG\r\n\x1a\noperator-picture")); err != nil {
 		t.Fatal(err)
 	}

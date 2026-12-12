@@ -58,7 +58,7 @@ func TestApprovalPolicyModes(t *testing.T) {
 
 // A call the policy allows must not stop and wait for the operator.
 func TestAllowedCallsAreApprovedWithoutAsking(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.SetApprovalMode(ApprovalFull)
 	s := a.Manager().ActiveSession()
 
@@ -86,7 +86,7 @@ func TestAllowedCallsAreApprovedWithoutAsking(t *testing.T) {
 
 // A call the policy does not allow still waits.
 func TestDisallowedCallsStillWait(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.SetApprovalMode(ApprovalZero)
 	s := a.Manager().ActiveSession()
 
@@ -104,7 +104,7 @@ func TestDisallowedCallsStillWait(t *testing.T) {
 
 // A question is not an approval: it has its own path back.
 func TestQuestionWaitsForAnAnswer(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 
 	a.ApplyEvent(Event{

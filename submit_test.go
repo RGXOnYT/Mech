@@ -9,7 +9,7 @@ import (
 // One run per session: a second prompt must not enter the transcript, because
 // the runtime refuses to start it and the row would claim work never done.
 func TestSubmitRefusesASecondRunInOneSession(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.Status = StatusRunning
 	s.ActiveTask = "task-1"
@@ -36,7 +36,7 @@ func TestSubmitRefusesASecondRunInOneSession(t *testing.T) {
 // A slash command is still reachable while a run is live: /model, /help and
 // friends are the window's own actions, not provider requests.
 func TestSubmitStillRunsSlashCommandsDuringARun(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.Manager().ActiveSession().Status = StatusRunning
 	a.SetDraft("/tools")
 

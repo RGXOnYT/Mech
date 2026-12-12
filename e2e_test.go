@@ -111,9 +111,6 @@ func TestModelRequestedToolExecutesForReal(t *testing.T) {
 			if !strings.Contains(ev.Text, "CANARY_VALUE_42") {
 				t.Errorf("tool output must carry real file contents, got: %s", ev.Text)
 			}
-			if ev.Simulated {
-				t.Error("real tool output must not be labeled simulated")
-			}
 			sawOutput = true
 		case EvRunFinished:
 			if ev.Outcome != string(OutcomeComplete) {
@@ -191,7 +188,7 @@ func TestDeniedToolNeverExecutes(t *testing.T) {
 
 // The registry must refuse a second run while one is live, and recover after.
 func TestRegistryRefusesConcurrentRunsAndRecovers(t *testing.T) {
-	rt := NewMockRuntime()
+	rt := NewFakeRuntime()
 	defer rt.Close()
 	if _, err := rt.StartRun("s1", "one", ModeAsk, nil); err != nil {
 		t.Fatal(err)

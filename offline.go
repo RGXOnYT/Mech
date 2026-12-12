@@ -2,8 +2,8 @@ package mech
 
 import "errors"
 
-// OfflineRuntime is the placeholder runtime a fresh install runs on. It is not
-// a mock: it never invents an answer. It holds the window open, keeps the
+// OfflineRuntime is the placeholder runtime a fresh install runs on. It never
+// invents an answer. It holds the window open, keeps the
 // transcript and settings usable, and refuses to start a run until a real
 // provider is connected.
 //

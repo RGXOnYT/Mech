@@ -1,6 +1,7 @@
 package mech
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -58,6 +59,10 @@ type LiveRuntime struct {
 	// its /models response. It wins over the id-based estimate, because a
 	// vendor name is a guess and a reported number is not.
 	contexts map[string]int
+
+	// modelEfforts maps "provider/model" to the effort levels the provider
+	// reported for that model in its /models response.
+	modelEfforts map[string][]Effort
 
 	// compression is the auto-compression policy, refreshed from settings.
 	compression CompressionSettings
@@ -128,10 +133,12 @@ func atoiSafe(s string) int {
 }
 
 // Retry policy for one chat request. A 429 or a 5xx is often transient; a 400
-// is not, and retrying it only wastes the operator's quota. Three attempts
-// with at most a 20s pause keeps a hard limit from turning into a hang.
+// is not, and retrying it only wastes the operator's quota. Transient
+// failures retry on the ladder in retryDelay (1s, 2s, 4s, 8s, 16s, then
+// +1s steps) up to maxAttempts; a provider-asked pause over maxRetryWait
+// is never slept through in-run — it becomes a cooldown instead.
 const (
-	maxAttempts  = 3
+	maxAttempts  = 12
 	maxRetryWait = 20 * time.Second
 	maxCooldown  = 60 * time.Second
 
@@ -159,6 +166,9 @@ type apiError struct {
 	// empty marks a reply that arrived but held nothing usable: the provider
 	// cut the answer short. Asking for a smaller answer is worth a try.
 	empty bool
+	// partial marks a stream that died after some text already reached the
+	// transcript. Retrying would print the answer twice, so it never is.
+	partial bool
 }
 
 func (e *apiError) Error() string {
@@ -180,6 +190,9 @@ func (e *apiError) Error() string {
 
 // retryable reports whether sending the identical request again can succeed.
 func (e *apiError) retryable() bool {
+	if e.partial {
+		return false
+	}
 	if e.network {
 		return true
 	}
@@ -277,8 +290,8 @@ func (l *LiveRuntime) cooldown() (time.Duration, string) {
 // NewLiveRuntime builds a runtime. The workspace is the tool sandbox; nil
 // disables tools rather than defaulting to some ambient directory.
 func NewLiveRuntime(keys map[ProviderID]string, preset ProviderID, model string, effort Effort, ws *Workspace) (*LiveRuntime, error) {
-	if preset == Mock {
-		return nil, errors.New("mock is not a live provider")
+	if preset == Offline {
+		return nil, errors.New("offline is not a live provider")
 	}
 	if preset.NeedsKey() && keys[preset] == "" {
 		return nil, fmt.Errorf("%s needs an API key", preset.Label())
@@ -287,18 +300,25 @@ func NewLiveRuntime(keys map[ProviderID]string, preset ProviderID, model string,
 	for k, v := range keys {
 		copied[k] = v
 	}
-	return &LiveRuntime{
-		http:      &http.Client{Timeout: 5 * time.Minute},
-		keys:      copied,
-		target:    LiveTarget{Preset: preset, Model: model, Effort: effort},
-		events:    make(chan Event, 256),
+	rt := &LiveRuntime{
+		http:   &http.Client{Timeout: 5 * time.Minute},
+		keys:   copied,
+		target: LiveTarget{Preset: preset, Model: model, Effort: effort},
+		// Generous buffer: a fast stream emits a delta per token chunk and
+		// send() drops rather than blocks when the channel fills.
+		events:    make(chan Event, 1024),
 		registry:  NewRunRegistry(),
 		workspace: ws,
 		retryBase: time.Second,
 		usage:     map[string]int{},
 		context:   map[string]int{},
 		contexts:  map[string]int{},
-	}, nil
+	}
+	/* MCP servers from mcp.json start in the background; their tools appear
+	   in the next job once their handshake lands. */
+	defaultMCP.Start(ws)
+	defaultPlugins.Start(ws)
+	return rt, nil
 }
 
 // Usage implements Runtime: the estimated tokens a session has spent.
@@ -392,6 +412,33 @@ func (l *LiveRuntime) SetContextWindows(contexts map[string]int) {
 			l.contexts[k] = v
 		}
 	}
+}
+
+// SetModelEfforts records effort levels a provider reported for its models.
+// The map is keyed by provider/model, is copied, and is merged so a later
+// fetch for one provider cannot erase levels learned for another.
+func (l *LiveRuntime) SetModelEfforts(efforts map[string][]Effort) {
+	if len(efforts) == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.modelEfforts == nil {
+		l.modelEfforts = map[string][]Effort{}
+	}
+	for k, v := range efforts {
+		if len(v) > 0 {
+			l.modelEfforts[k] = append([]Effort(nil), v...)
+		}
+	}
+}
+
+// ModelEfforts returns the effort levels reported for a provider/model, or
+// nil when the provider reported none (unknown = every level offered).
+func (l *LiveRuntime) ModelEfforts(p ProviderID, model string) []Effort {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return append([]Effort(nil), l.modelEfforts[modelKey(p, model)]...)
 }
 
 // modelKey is the provider-qualified model id used for window metadata. The
@@ -500,8 +547,8 @@ func (l *LiveRuntime) Target() LiveTarget {
 // SetTarget retargets a live runtime. Fails if the provider needs a key we do
 // not have.
 func (l *LiveRuntime) SetTarget(preset ProviderID, model string) error {
-	if preset == Mock {
-		return errors.New("mock is not a live provider")
+	if preset == Offline {
+		return errors.New("offline is not a live provider")
 	}
 	l.mu.RLock()
 	hasKey := l.keys[preset] != ""
@@ -541,6 +588,8 @@ func (l *LiveRuntime) RefreshKeys(keys map[ProviderID]string) {
 // Close implements Runtime.
 func (l *LiveRuntime) Close() {
 	l.registry.CancelAll()
+	defaultMCP.StopAll()
+	defaultPlugins.StopAll()
 }
 
 // baseURL honours MECH_BASE_URL for OpenAI-compatible presets, which is how a
@@ -665,6 +714,10 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 	}()
 
 	l.send(Event{Kind: EvRunStarted, SessionID: sessionID, TaskID: taskID})
+	/* Ensure MCP servers are up (a previous runtime's Close may have
+	   stopped them); a running set for this workspace is a no-op. */
+	defaultMCP.Start(l.workspace)
+	defaultPlugins.Start(l.workspace)
 
 	var followups []any
 	outcome := OutcomePlan
@@ -686,7 +739,11 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 			roundImages = images
 		}
 		job := BuildJobWithImages(t.Preset, baseURLFor(t.Preset), t.Model, t.Effort, mode, prompt, history, followups, roundImages)
-		text, calls, err := l.postWithRetry(sessionID, taskID, job, t.Preset, cancelled)
+		// Streamed fragments go straight to the transcript as they land;
+		// `streamed` then says the accumulated text must not be re-sent.
+		text, calls, streamed, err := l.postWithRetryDelta(sessionID, taskID, job, t.Preset, cancelled, func(s string) {
+			l.send(Event{Kind: EvAssistantDelta, SessionID: sessionID, TaskID: taskID, Text: s})
+		})
 		if err != nil {
 			if isCancelled(cancelled) {
 				l.send(Event{Kind: EvRunFailed, SessionID: sessionID, TaskID: taskID, Text: "run cancelled"})
@@ -695,9 +752,8 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 			l.send(Event{Kind: EvRunFailed, SessionID: sessionID, TaskID: taskID, Text: err.Error()})
 			return
 		}
-		if text != "" {
-			// Real provider output is never simulated.
-			l.send(Event{Kind: EvAssistantDelta, SessionID: sessionID, TaskID: taskID, Text: text, Simulated: false})
+		if text != "" && !streamed {
+			l.send(Event{Kind: EvAssistantDelta, SessionID: sessionID, TaskID: taskID, Text: text})
 		}
 
 		if len(calls) == 0 {
@@ -725,6 +781,25 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 			if isCancelled(cancelled) {
 				l.send(Event{Kind: EvRunFailed, SessionID: sessionID, TaskID: taskID, Text: "run cancelled"})
 				return
+			}
+			/* Plugin beforeTool hooks run before the approval prompt, so a
+			   rewrite is what the operator sees and approves. A deny is
+			   reported like an operator denial, with the plugin's reason. */
+			if deny, why := defaultPlugins.BeforeTool(&call); deny {
+				denyID := NewID()
+				summary := "denied by plugin"
+				if why != "" {
+					summary += ": " + why
+				}
+				l.send(Event{Kind: EvToolProposed, SessionID: sessionID, TaskID: taskID, CallID: denyID, Tool: call.Name, Summary: summary})
+				l.send(Event{Kind: EvToolFinished, SessionID: sessionID, TaskID: taskID, CallID: denyID, Summary: summary, Success: false})
+				followups = append(followups, toolResultMessage(t.Preset, call,
+					"A plugin denied this tool call ("+why+"). Do not retry it; continue without it or ask what to do instead."))
+				outcome = OutcomeDenied
+				if mode != ModeBuild {
+					outcome = OutcomeAsk
+				}
+				continue
 			}
 			reason := DescribeTool(call)
 			callID := NewID()
@@ -770,7 +845,8 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 
 			l.send(Event{Kind: EvToolStarted, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name})
 			out := l.executeTool(sessionID, taskID, call, cancelled)
-			l.send(Event{Kind: EvToolOutput, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name, Text: out.Detail, Simulated: false})
+			out = defaultPlugins.AfterTool(call, out)
+			l.send(Event{Kind: EvToolOutput, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name, Text: out.Detail})
 			l.send(Event{Kind: EvToolFinished, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name, Summary: out.Summary, Success: out.Success})
 			followups = append(followups, toolResultMessage(t.Preset, call, out.Detail))
 		}
@@ -779,18 +855,21 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 	l.send(Event{Kind: EvRunFinished, SessionID: sessionID, TaskID: taskID, Outcome: string(outcome)})
 }
 
-// post issues one chat request and parses the reply.
-func (l *LiveRuntime) post(job ChatJob, preset ProviderID) (string, []ToolCall, error) {
+// post issues one chat request and parses the reply. For a streaming
+// OpenAI-compatible job, text fragments are forwarded to onDelta as they
+// arrive and streamed reports whether the reply came that way (so the
+// caller does not re-send the accumulated text).
+func (l *LiveRuntime) post(job ChatJob, preset ProviderID, onDelta func(string)) (string, []ToolCall, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	body, err := json.Marshal(job.Body)
 	if err != nil {
-		return "", nil, fmt.Errorf("could not encode request: %w", err)
+		return "", nil, false, fmt.Errorf("could not encode request: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, job.URL, bytes.NewReader(body))
 	if err != nil {
-		return "", nil, fmt.Errorf("bad request url: %w", err)
+		return "", nil, false, fmt.Errorf("bad request url: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range job.Headers {
@@ -821,34 +900,94 @@ func (l *LiveRuntime) post(job ChatJob, preset ProviderID) (string, []ToolCall, 
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return "", nil, &apiError{provider: preset, message: err.Error(), network: true}
+		return "", nil, false, &apiError{provider: preset, message: err.Error(), network: true}
 	}
 	defer resp.Body.Close()
 	l.captureRate(resp.Header)
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return "", nil, fmt.Errorf("%s returned an unreadable body", preset.Label())
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", nil, &apiError{
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		return "", nil, false, &apiError{
 			provider:   preset,
 			status:     resp.StatusCode,
 			message:    providerMessage(raw),
 			retryAfter: retryAfter(resp.Header),
 		}
 	}
+	if job.Stream && preset.Protocol() == ProtoOpenAI {
+		return l.postStream(resp, preset, onDelta)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", nil, false, fmt.Errorf("%s returned an unreadable body", preset.Label())
+	}
 	text, calls, ok := parseReply(preset, raw)
 	if !ok {
 		// Some providers answer 200 with an error object when the chosen model
 		// cannot be reached. That sentence is the only useful part.
 		if msg := providerMessage(raw); msg != "" {
-			return "", nil, &apiError{provider: preset, message: msg}
+			return "", nil, false, &apiError{provider: preset, message: msg}
 		}
 		// Otherwise the body held no content and no error sentence: a short
 		// excerpt says why, instead of a bare "no usable content".
-		return "", nil, &apiError{provider: preset, message: "no usable content in the reply: " + bodySnippet(raw), empty: true}
+		return "", nil, false, &apiError{provider: preset, message: "no usable content in the reply: " + bodySnippet(raw), empty: true}
 	}
-	return text, calls, nil
+	return text, calls, false, nil
+}
+
+// postStream consumes one SSE reply, forwarding text fragments to onDelta
+// as they arrive. A provider that ignores stream:true and answers plain
+// JSON falls back to the buffered parse. A stream that dies after text
+// already reached the transcript is a partial error: retrying it would
+// print the answer twice.
+func (l *LiveRuntime) postStream(resp *http.Response, preset ProviderID, onDelta func(string)) (string, []ToolCall, bool, error) {
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 64*1024), 4<<20)
+	acc := &streamAccum{tools: map[int]*streamToolAccum{}}
+	var fallback strings.Builder
+	sawData, sawDone := false, false
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue // blank separator or SSE comment (e.g. OpenRouter keepalives)
+		}
+		if strings.HasPrefix(line, "data:") {
+			sawData = true
+			payload := strings.TrimSpace(line[len("data:"):])
+			if payload == "[DONE]" {
+				sawDone = true
+				break
+			}
+			acc.feed(payload, onDelta)
+			continue
+		}
+		fallback.WriteString(line)
+	}
+	if acc.errText != "" {
+		return "", nil, sawData, &apiError{provider: preset, message: acc.errText, partial: acc.chunks > 0}
+	}
+	if scanErr := scanner.Err(); scanErr != nil && sawData && acc.chunks > 0 {
+		return "", nil, true, &apiError{provider: preset, message: "stream interrupted: " + scanErr.Error(), partial: true}
+	}
+	if !sawData {
+		raw := []byte(fallback.String())
+		text, calls, ok := parseReply(preset, raw)
+		if !ok {
+			if msg := providerMessage(raw); msg != "" {
+				return "", nil, false, &apiError{provider: preset, message: msg}
+			}
+			return "", nil, false, &apiError{provider: preset, message: "no usable content in the reply: " + bodySnippet(raw), empty: true}
+		}
+		return text, calls, false, nil
+	}
+	if !sawDone && acc.chunks > 0 {
+		return "", nil, true, &apiError{provider: preset, message: "stream ended before completion", partial: true}
+	}
+	text := strings.TrimSpace(acc.text.String())
+	calls := acc.calls()
+	if text == "" && len(calls) == 0 {
+		return "", nil, true, &apiError{provider: preset, message: "no usable content in the reply", empty: true}
+	}
+	return text, calls, true, nil
 }
 
 // bodySnippet is a short, single-line excerpt of a provider body, for the
@@ -896,20 +1035,40 @@ var errCancelled = errors.New("run cancelled")
 // happens when a reply comes back empty, which is what a cut-short answer
 // looks like.
 func (l *LiveRuntime) postWithRetry(sessionID, taskID string, job ChatJob, preset ProviderID, cancelled <-chan struct{}) (string, []ToolCall, error) {
-	delay := l.retryBase
-	if delay <= 0 {
-		delay = time.Second
+	text, calls, _, err := l.postWithRetryDelta(sessionID, taskID, job, preset, cancelled, nil)
+	return text, calls, err
+}
+
+// postWithRetryDelta is postWithRetry with live text forwarding: onDelta
+// receives each streamed fragment as it lands, and the returned streamed
+// flag says the text already went out (callers must not send it again).
+// retryDelay is the wait before the next try within one request: the
+// attempt-th rung of 1s, 2s, 4s, 8s, 16s (×base), then +1s steps — 17s,
+// 18s, 19s… — instead of doubling forever into minutes of dead air.
+func retryDelay(attempt int, base time.Duration) time.Duration {
+	if base <= 0 {
+		base = time.Second
 	}
+	if attempt < 1 {
+		attempt = 1
+	}
+	if attempt <= 5 {
+		return time.Duration(1<<uint(attempt-1)) * base
+	}
+	return time.Duration(16+(attempt-5)) * base
+}
+
+func (l *LiveRuntime) postWithRetryDelta(sessionID, taskID string, job ChatJob, preset ProviderID, cancelled <-chan struct{}, onDelta func(string)) (string, []ToolCall, bool, error) {
 	job = l.cappedJob(job)
 	shrinks := 0
 	waits := 0
 	for attempt := 1; ; attempt++ {
-		text, calls, err := l.post(job, preset)
+		text, calls, streamed, err := l.post(job, preset, onDelta)
 		if err == nil {
 			sent := requestSize(job)
 			l.addUsage(sessionID, sent, len(text))
 			l.setContext(sessionID, (sent+len(text))/4)
-			return text, calls, nil
+			return text, calls, streamed, nil
 		}
 
 		var ae *apiError
@@ -939,7 +1098,7 @@ func (l *LiveRuntime) postWithRetry(sessionID, taskID string, job ChatJob, prese
 						preset.Label(), waitLabel(creditWait)),
 				})
 				if !sleepOrStop(cancelled, creditWait) {
-					return "", nil, errCancelled
+					return "", nil, false, errCancelled
 				}
 				continue
 			}
@@ -977,13 +1136,12 @@ func (l *LiveRuntime) postWithRetry(sessionID, taskID string, job ChatJob, prese
 					// The provider named a pause this run will not hold; the
 					// reset time is more useful than another request.
 					l.block(wait, ae.message)
-					return "", nil, fmt.Errorf("%w (the provider asked for a %s pause)", err, waitLabel(wait))
+					return "", nil, false, fmt.Errorf("%w (the provider asked for a %s pause)", err, waitLabel(wait))
 				}
 			}
 			if wait <= 0 {
-				wait = delay
+				wait = retryDelay(attempt, l.retryBase)
 			}
-			delay *= 2
 		}
 
 		if !retryable || attempt >= limit {
@@ -994,20 +1152,22 @@ func (l *LiveRuntime) postWithRetry(sessionID, taskID string, job ChatJob, prese
 				}
 				l.block(cool, ae.message)
 			}
-			return "", nil, err
+			return "", nil, false, err
 		}
-		if wait > maxRetryWait {
-			// Do not hold the run for minutes on a provider that is merely down.
-			return "", nil, fmt.Errorf("%w (the provider asked for a %s pause)", err, waitLabel(wait))
+		/* The cap covers waits the provider asked for, not our own ladder:
+		   sleeping through someone else's daily limit is a hang, sleeping
+		   17s on our own ladder is the retry policy working as set. */
+		if isAPI && ae.retryAfter > 0 && wait > maxRetryWait {
+			return "", nil, false, fmt.Errorf("%w (the provider asked for a %s pause)", err, waitLabel(wait))
 		}
 
 		l.send(Event{
 			Kind: EvRunNotice, SessionID: sessionID, TaskID: taskID,
 			Text: fmt.Sprintf("%s — retrying in %s (attempt %d of %d)",
-				err.Error(), waitLabel(wait), attempt+1, maxAttempts),
+				err.Error(), waitLabel(wait), attempt+1, limit),
 		})
 		if !sleepOrStop(cancelled, wait) {
-			return "", nil, errCancelled
+			return "", nil, false, errCancelled
 		}
 	}
 }
@@ -1096,6 +1256,12 @@ func (l *LiveRuntime) executeTool(sessionID, taskID string, call ToolCall, cance
 	case "questionnaire":
 		return l.askUser(sessionID, taskID, call, cancelled)
 	}
+	if IsMCPToolName(call.Name) {
+		return defaultMCP.Call(call.Name, call.Arguments)
+	}
+	if IsPluginToolName(call.Name) {
+		return defaultPlugins.Call(call.Name, call.Arguments)
+	}
 	return ExecuteTool(l.workspace, call)
 }
 
@@ -1104,18 +1270,110 @@ func (l *LiveRuntime) executeTool(sessionID, taskID string, call ToolCall, cance
 // The question travels down the same gate an approval uses, so the window
 // already knows how to show it and how to send the reply back. The agent is
 // blocked until the operator answers or the run is stopped.
-func (l *LiveRuntime) askUser(sessionID, taskID string, call ToolCall, cancelled <-chan struct{}) ToolOutcome {
-	questions := strings.TrimSpace(call.Arg("questions"))
-	if questions == "" {
-		questions = strings.TrimSpace(call.Arg("question"))
+// parseQuestionCall resolves the questionnaire arguments in their shapes:
+// plain text, text + options/header/multiple, or a JSON array string of
+// {question, header, options, multiple} objects (the OpenCode form — the
+// first entry's options win, later question texts are appended).
+func parseQuestionCall(call ToolCall) (text, header string, options []QuestionOption, multiple bool) {
+	text = strings.TrimSpace(call.Arg("questions"))
+	if text == "" {
+		text = strings.TrimSpace(call.Arg("question"))
 	}
+	header = strings.TrimSpace(call.Arg("header"))
+	multiple = call.BoolArg("multiple", false)
+	options = questionOptionsFrom(call.Arguments["options"])
+	if strings.HasPrefix(text, "[") {
+		var arr []struct {
+			Question string            `json:"question"`
+			Header   string            `json:"header"`
+			Options  []json.RawMessage `json:"options"`
+			Multiple bool              `json:"multiple"`
+		}
+		if err := json.Unmarshal([]byte(text), &arr); err == nil && len(arr) > 0 {
+			if header == "" {
+				header = arr[0].Header
+			}
+			if len(options) == 0 && len(arr[0].Options) > 0 {
+				var list []any
+				joined := []byte("[" + strings.Join(rawStrings(arr[0].Options), ",") + "]")
+				if err := json.Unmarshal(joined, &list); err == nil {
+					options = questionOptionsFrom(list)
+				}
+			}
+			multiple = multiple || arr[0].Multiple
+			var parts []string
+			for _, e := range arr {
+				if strings.TrimSpace(e.Question) != "" {
+					parts = append(parts, strings.TrimSpace(e.Question))
+				}
+			}
+			if len(parts) > 0 {
+				text = strings.Join(parts, "\n")
+			}
+		}
+	}
+	return text, header, options, multiple
+}
+
+func rawStrings(raws []json.RawMessage) []string {
+	out := make([]string, len(raws))
+	for i, r := range raws {
+		out[i] = string(r)
+	}
+	return out
+}
+
+// questionOptionsFrom converts an options argument (strings, or
+// {label, description} objects, as decoded JSON) into QuestionOptions.
+func questionOptionsFrom(v any) []QuestionOption {
+	var out []QuestionOption
+	add := func(label, desc string) {
+		if strings.TrimSpace(label) == "" {
+			return
+		}
+		out = append(out, QuestionOption{Label: strings.TrimSpace(label), Description: strings.TrimSpace(desc)})
+	}
+	switch t := v.(type) {
+	case []any:
+		for _, item := range t {
+			switch o := item.(type) {
+			case string:
+				add(o, "")
+			case map[string]any:
+				label, _ := o["label"].(string)
+				desc, _ := o["description"].(string)
+				add(label, desc)
+			}
+		}
+	case []string:
+		for _, s := range t {
+			add(s, "")
+		}
+	}
+	return out
+}
+
+func (l *LiveRuntime) askUser(sessionID, taskID string, call ToolCall, cancelled <-chan struct{}) ToolOutcome {
+	questions, header, options, multiple := parseQuestionCall(call)
 	if questions == "" {
 		return ToolOutcome{false, "no question to ask", "Error: the questionnaire tool needs a question"}
+	}
+	args := map[string]string{"questions": questions}
+	if header != "" {
+		args["header"] = header
+	}
+	if multiple {
+		args["multiple"] = "true"
+	}
+	if len(options) > 0 {
+		if b, err := json.Marshal(options); err == nil {
+			args["options"] = string(b)
+		}
 	}
 	callID := NewID()
 	l.send(Event{Kind: EvApprovalRequired, SessionID: sessionID, TaskID: taskID, CallID: callID,
 		Tool: "questionnaire", Reason: "the agent is asking you a question",
-		Args: map[string]string{"questions": questions}})
+		Args: args})
 
 	res, ok := l.registry.awaitApproval(l.registry.AskApproval(callID), cancelled, ApprovalTimeout)
 	if !ok {

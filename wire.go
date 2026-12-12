@@ -21,6 +21,11 @@ type ChatJob struct {
 	// neither belongs in a printable struct.
 	Headers map[string]string
 	Body    any
+	// Stream marks an OpenAI-compatible job that asked for SSE streaming
+	// (stream.go). Providers that ignore the flag and answer plain JSON
+	// are handled by the caller's fallback, so this is a preference, not
+	// a requirement.
+	Stream bool
 }
 
 // ToolCall is one tool the model asked to run.
@@ -177,6 +182,13 @@ func stringArgs(c ToolCall) map[string]string {
 			out[k] = strconv.FormatBool(x)
 		case float64:
 			out[k] = strconv.FormatFloat(x, 'f', -1, 64)
+		default:
+			// Structured arguments (multi_edit's edits array) ride along as
+			// JSON so the approval preview can show the actual change
+			// instead of silently dropping the very thing being approved.
+			if raw, err := json.Marshal(x); err == nil {
+				out[k] = string(raw)
+			}
 		}
 	}
 	return out
@@ -322,6 +334,12 @@ func effortFor(e Effort) effortPlan {
 	case EffortHigh:
 		// Anthropic requires budget_tokens >= 1024 and max_tokens above it.
 		return effortPlan{maxTokens: 8000, temp: 0.6, thinking: 10000, gemini: 8192}
+	case EffortXHigh:
+		return effortPlan{maxTokens: 16000, temp: 0.7, thinking: 16000, gemini: 16384}
+	case EffortMax:
+		// Gemini -1 lets the model decide (its ceilings vary by model);
+		// Anthropic's budget is bumped above max_tokens by the caller.
+		return effortPlan{maxTokens: defaultMaxTokens, temp: 0.8, thinking: 32000, gemini: -1}
 	default:
 		return effortPlan{maxTokens: defaultMaxTokens, temp: 0.4, thinking: 4096, gemini: -1}
 	}
@@ -333,9 +351,53 @@ func effortName(e Effort) string {
 		return "low"
 	case EffortHigh:
 		return "high"
+	case EffortXHigh:
+		return "xhigh"
+	case EffortMax:
+		return "max"
 	default:
 		return "medium"
 	}
+}
+
+// openAIEffortName resolves an effort onto the string an OpenAI-compatible
+// endpoint accepts for this model: the o-series ceilings at high, and max
+// is GPT-5.2+ only — clamp instead of sending a value the API rejects.
+func openAIEffortName(e Effort, model string) string {
+	m := strings.ToLower(model)
+	oSeries := strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4")
+	switch e {
+	case EffortMax:
+		if openAIMaxCapable(m) {
+			return "max"
+		}
+		if oSeries {
+			return "high"
+		}
+		return "xhigh"
+	case EffortXHigh:
+		if oSeries {
+			return "high"
+		}
+		return "xhigh"
+	}
+	return effortName(e)
+}
+
+func openAIMaxCapable(model string) bool {
+	i := strings.Index(model, "gpt-5.")
+	if i < 0 {
+		return false
+	}
+	rest := model[i+len("gpt-5."):]
+	minor := 0
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			break
+		}
+		minor = minor*10 + int(r-'0')
+	}
+	return minor >= 2
 }
 
 // toolDefs is the canonical tool list in OpenAI function-calling shape. Every
@@ -437,8 +499,16 @@ func toolDefs() []any {
 				"action": str("add, remove, check, uncheck or list"),
 				"text":   str("The item's text"),
 			}, "action"),
-		fn("questionnaire", "Ask the operator a question and wait for the answer. Use it when a choice is the operator's to make.",
-			map[string]any{"questions": str("The question, or several questions one per line")}, "questions"),
+		fn("remember", "Save one durable fact to the operator's long-term memory, kept across sessions and injected into future prompts. Use for preferences, decisions and project facts worth keeping. The operator approves every save.",
+			map[string]any{"text": str("The fact to remember, one line")}, "text"),
+		fn("questionnaire", "Ask the operator a question and wait for the answer. Use it when a choice is the operator's to make. Offer options (with a short header) whenever the answer is one of a few known choices; the operator can always type a custom answer instead.",
+			map[string]any{
+				"questions": str("The question text, or a JSON array of {question, header, options:[{label,description}], multiple} objects"),
+				"question":  str("Single question text (alias of questions)"),
+				"header":    str("Short label shown above the options"),
+				"options":   map[string]any{"type": "array", "items": map[string]any{}, "description": "Choices: strings or {label, description} objects, shown as buttons"},
+				"multiple":  boolean("Allow selecting more than one option"),
+			}, "questions"),
 		fn("subagent", "Delegate an investigation to a subagent and get its findings back. By default the subagent can only read (read, list, search, grep); set write to true to let it create and edit files. The operator approves the delegation once. Use it for broad questions so the main conversation stays short.",
 			map[string]any{
 				"prompt": str("What to investigate, and what to report back"),
@@ -467,11 +537,29 @@ func toolDefs() []any {
 			map[string]any{"urls": strArray("The links to fetch")}, "urls"),
 		fn("screenshot", "Capture the screen and save it in the workspace, so a subagent that can see can judge it.",
 			map[string]any{"path": str("Optional file name for the capture")}),
+		fn("patch", "Apply a unified diff (git-style; several files and hunks welcome). All-or-nothing: every hunk is verified before anything is written. Supports file creation, deletion and renames via /dev/null headers.",
+			map[string]any{"patch": str("The unified diff text")}, "patch"),
+		fn("format_file", "Format one file with its project formatter (gofmt, prettier, ruff/black, rustfmt).",
+			map[string]any{"path": str("Workspace-relative path")}, "path"),
+		fn("process", "Manage background processes started in the workspace: start a long-running command (dev server, watcher), poll its output, kill it, or list them.",
+			map[string]any{
+				"action":  str("start, poll, kill or list"),
+				"command": str("Command to start (start action)"),
+				"id":      str("Process id from start (poll/kill actions)"),
+			}, "action"),
+		fn("http_request", "Make an HTTP request (any method, custom headers and body) and return the status, response headers and body. For debugging APIs; fetch is the simple GET-to-text version.",
+			map[string]any{
+				"method":  str("HTTP method (default GET)"),
+				"url":     str("http(s) URL"),
+				"headers": str("Headers as a JSON object of strings"),
+				"body":    str("Request body (optional)"),
+			}, "url"),
 	}
 }
 
 // toolDefsFor returns the canonical defs for the named tools, in canonical
-// order. An empty list means no tools at all.
+// order, followed by any MCP tools among the names. An empty list means
+// no tools at all.
 func toolDefsFor(names []string) []any {
 	if len(names) == 0 {
 		return nil
@@ -488,6 +576,16 @@ func toolDefsFor(names []string) []any {
 		}
 		if name, _ := f["name"].(string); want[name] {
 			out = append(out, d)
+		}
+	}
+	for _, n := range names {
+		if def, ok := mcpDefFor(n); ok {
+			out = append(out, def)
+		}
+	}
+	for _, n := range names {
+		if def, ok := pluginDefFor(n); ok {
+			out = append(out, def)
 		}
 	}
 	return out
@@ -569,6 +667,11 @@ type jobOptions struct {
 	// Images are the operator's attachments: image bytes plus their media
 	// type. Text attachments are already inlined in the prompt.
 	Images []ChatImage
+	// Efforts is the live-reported effort levels for this model; empty =
+	// unknown (send effort as before). A known list without the chosen
+	// effort suppresses every reasoning knob instead of sending a
+	// parameter the model rejects.
+	Efforts []Effort
 }
 
 // BuildJob assembles the request for any preset. baseURL and model allow
@@ -588,6 +691,13 @@ func BuildJobWithImages(preset ProviderID, baseURL, model string, effort Effort,
 	tools := mode.ModeTools()
 	return buildJob(preset, baseURL, model, effort, prompt, history, followups,
 		jobOptions{System: systemPrompt(mode), Tools: tools, Images: images})
+}
+
+// BuildJobWithEfforts is BuildJobWithImages plus the model's live-reported
+// effort levels (empty = unknown).
+func BuildJobWithEfforts(preset ProviderID, baseURL, model string, effort Effort, mode Mode, prompt string, history []Turn, followups []any, images []ChatImage, efforts []Effort) ChatJob {
+	return buildJob(preset, baseURL, model, effort, prompt, history, followups,
+		jobOptions{System: systemPrompt(mode), Tools: mode.ModeTools(), Images: images, Efforts: efforts})
 }
 
 // capMaxTokens lowers a request's answer budget, for the three protocol
@@ -662,6 +772,22 @@ func buildJob(preset ProviderID, baseURL, model string, effort Effort, prompt st
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	system := opt.System
 	plan := effortFor(effort)
+	// Ollama's OpenAI surface has no reasoning-effort knob; sending one is
+	// rejected by stricter builds, so it stays absent unless a live model
+	// list explicitly reports support below.
+	effortSupported := preset != Ollama
+	if len(opt.Efforts) > 0 {
+		effortSupported = false
+		for _, e := range opt.Efforts {
+			if e == effort {
+				effortSupported = true
+			}
+		}
+		if !effortSupported { // live says this model has no such level: send no knob
+			plan.thinking = 0
+			plan.gemini = 0
+		}
+	}
 	headers := map[string]string{"Content-Type": "application/json"}
 	defs := toolDefsFor(opt.Tools)
 	images := opt.Images
@@ -767,7 +893,7 @@ func buildJob(preset ProviderID, baseURL, model string, effort Effort, prompt st
 		// The key rides as a query param (see the caller); nothing to set.
 		return ChatJob{URL: base + "/models/" + model + ":generateContent", Headers: headers, Body: body}
 
-	default: // OpenAI-compatible (Mock included).
+	default: // OpenAI-compatible endpoints.
 		msgs := make([]any, 0, len(pairs)+len(followups)+1)
 		msgs = append(msgs, roleMsg("system", system))
 		for _, p := range pairs {
@@ -783,18 +909,19 @@ func buildJob(preset ProviderID, baseURL, model string, effort Effort, prompt st
 			"messages":    msgs,
 			"max_tokens":  plan.maxTokens,
 			"temperature": plan.temp,
+			"stream":      true,
 		}
-		if preset != Ollama { // Ollama has no reasoning-effort knob.
-			body["reasoning_effort"] = effortName(effort)
+		if effortSupported {
+			body["reasoning_effort"] = openAIEffortName(effort, model)
 		}
 		if len(defs) > 0 {
 			body["tools"] = defs
 			// Reasoning models reject temperature once tools are attached.
 			delete(body, "temperature")
 		}
-		headers["HTTP-Referer"] = "https://github.com/mech"
+		headers["HTTP-Referer"] = "https://github.com/RGXOnYT/Mech"
 		headers["X-Title"] = "Mech"
-		return ChatJob{URL: base + "/chat/completions", Headers: headers, Body: body}
+		return ChatJob{URL: base + "/chat/completions", Headers: headers, Body: body, Stream: true}
 	}
 }
 

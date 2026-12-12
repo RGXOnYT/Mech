@@ -11,7 +11,7 @@ import (
 // one has to actually do the thing its name says.
 
 func TestRenameCommand(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.RunSlash("/rename the exporter")
 	if got := a.Manager().ActiveSession().Title; got != "the exporter" {
 		t.Errorf("title = %q, want it renamed", got)
@@ -24,7 +24,7 @@ func TestRenameCommand(t *testing.T) {
 
 // A fork is a branch: the same history, its own tab.
 func TestForkCommand(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.Goal = "ship it"
 	s.PushEntry(TranscriptEntry{Kind: EntryUser, Text: "first question"})
@@ -57,7 +57,7 @@ func TestForkCommand(t *testing.T) {
 // The export writes the conversation out, in the format asked for.
 func TestExportCommand(t *testing.T) {
 	ws := testWS(t)
-	a := NewApp(NewMockRuntime(), ws, "proj")
+	a := NewApp(NewFakeRuntime(), ws, "proj")
 	a.Manager().ActiveSession().PushEntry(TranscriptEntry{Kind: EntryUser, Text: "a question"})
 
 	a.RunSlash("/export md")
@@ -76,7 +76,7 @@ func TestExportCommand(t *testing.T) {
 
 // The status line says what the session is doing.
 func TestStatusCommand(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.Goal = "ship it"
 	a.RunSlash("/status")
@@ -90,7 +90,7 @@ func TestStatusCommand(t *testing.T) {
 
 // A pinned row is marked as such in the snapshot.
 func TestPinCommand(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.PushEntry(TranscriptEntry{Kind: EntryAssistant, Text: "an answer"})
 
@@ -108,7 +108,7 @@ func TestPinCommand(t *testing.T) {
 
 // The replay shows what the last run did, without doing it again.
 func TestReplayCommand(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.Record = []ToolRecord{{Tool: "read_file", Summary: "read a.txt", Success: true}}
 
@@ -124,7 +124,7 @@ func TestReplayCommand(t *testing.T) {
 
 // The display preferences are the operator's, and the window reads them.
 func TestDisplayPreferences(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.RunSlash("/theme light")
 	if a.Snapshot().Prefs.Theme != "light" {
 		t.Errorf("theme = %q, want light", a.Snapshot().Prefs.Theme)
@@ -153,7 +153,7 @@ func TestDisplayPreferences(t *testing.T) {
 
 // The style, the rules and the autonomy ride along with the prompt.
 func TestSessionInstructionsRideWithThePrompt(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.Style = "use tabs"
 	s.Rules = "never touch the vendor folder"
@@ -174,7 +174,7 @@ func TestSessionInstructionsRideWithThePrompt(t *testing.T) {
 
 // A budget stops the session before the request, not after.
 func TestBudgetStopsTheSession(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	a.RunSlash("/budget 10")
 	s.Spent = 10
@@ -190,7 +190,7 @@ func TestBudgetStopsTheSession(t *testing.T) {
 // The notes live in the project, not in the conversation.
 func TestNotesCommand(t *testing.T) {
 	ws := testWS(t)
-	a := NewApp(NewMockRuntime(), ws, "proj")
+	a := NewApp(NewFakeRuntime(), ws, "proj")
 	a.RunSlash("/notes add the exporter needs a rewrite")
 	body, err := os.ReadFile(filepath.Join(ws.Root(), ".mech", "notes.md"))
 	if err != nil {
@@ -214,7 +214,7 @@ func TestCompareCommand(t *testing.T) {
 	if _, err := ws.WriteFile("b.txt", "one\nTWO\n"); err != nil {
 		t.Fatal(err)
 	}
-	a := NewApp(NewMockRuntime(), ws, "proj")
+	a := NewApp(NewFakeRuntime(), ws, "proj")
 	a.RunSlash("/compare a.txt b.txt")
 	text := lastSystemText(a)
 	if !strings.Contains(text, "-two") || !strings.Contains(text, "+TWO") {

@@ -3,30 +3,24 @@ package mech
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
-// LoadAllKeys merges every usable key source.
+// LoadAllKeys returns every key Mech itself saved, keyed by provider.
 //
-// Env vars win: an exported OPENAI_API_KEY is an explicit override for one
-// run, while a saved key is the durable default. Without this merge, a key
-// saved through /connect is invisible at startup and the app silently boots
-// into mock — which is exactly the bug the Rust port shipped with.
+// Process-env keys are deliberately NOT merged: other tools leave
+// OPENAI_API_KEY / ANTHROPIC_API_KEY in the user environment, and merging
+// them made providers look connected in Mech when the operator never
+// connected them here (the reported "keys are set" bug). A provider is
+// connected only when its key sits in Mech's own DPAPI store. Unknown
+// providers (a removed preset, a stale blob entry) are dropped.
 func LoadAllKeys() map[ProviderID]string {
 	out := make(map[ProviderID]string)
 	for _, p := range AllProviders {
-		if env := p.KeyEnv(); env != "" {
-			if v := strings.TrimSpace(os.Getenv(env)); v != "" {
-				out[p] = v
-			}
-		}
-	}
-	for p, k := range LoadKeys() {
-		if _, taken := out[p]; !taken {
-			out[p] = k
+		if v := strings.TrimSpace(LoadKeys()[p]); v != "" {
+			out[p] = v
 		}
 	}
 	return out

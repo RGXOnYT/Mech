@@ -21,7 +21,14 @@ import (
 // unversioned file is from before the settings screen, so it gets the new
 // defaults (auto-compress on, music on, muffle on) rather than every bool
 // reading as "off".
-const settingsVersion = 1
+//
+// Version 2 adds the seasonal pixel themes, which are on by default: a
+// version-1 file has no "seasonalThemes" key, and an unqualified false would
+// read as the operator turning them off before the setting existed.
+//
+// Version 3 adds the finish sound, also on by default for the same reason:
+// a v2 file has no "finishSound" key.
+const settingsVersion = 3
 
 // Settings is the persisted set of user choices.
 type Settings struct {
@@ -37,6 +44,16 @@ type Settings struct {
 	Accent   string `json:"accent,omitempty"`   // #rrggbb
 	Compact  bool   `json:"compact,omitempty"`  // tighter transcript
 	FontSize int    `json:"fontSize,omitempty"` // composer font size in px
+	Layout   string `json:"layout,omitempty"`   // wide | focus | inspector
+
+	// SeasonalThemes turns on the pixel-art seasonal look (winter snow,
+	// Christmas on Dec 24-27, sakura spring, summer, autumn leaves). It is
+	// on by default — see settingsVersion — and deliberately has no
+	// omitempty: an operator who turns it off must stay off, so "false"
+	// has to reach the file. SeasonOverride picks the season by hand for
+	// a preview; "auto" follows the date in the front end.
+	SeasonalThemes bool   `json:"seasonalThemes"`
+	SeasonOverride string `json:"seasonOverride,omitempty"` // auto | winter | christmas | spring | summer | autumn
 
 	// Music.
 	MusicEnabled bool `json:"musicEnabled"`
@@ -59,6 +76,21 @@ type Settings struct {
 	Provider string `json:"provider,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Effort   string `json:"effort,omitempty"`
+
+	// ApprovalMode/ApprovalTools persist the approval policy between
+	// launches. Empty mode means the app's built-in default (balanced).
+	ApprovalMode  string          `json:"approvalMode,omitempty"` // zero | balanced | full | custom
+	ApprovalTools map[string]bool `json:"approvalTools,omitempty"`
+
+	// FinishSound plays a chime (and an OS notification when unfocused)
+	// when a response finishes. On by default — see settingsVersion — and
+	// deliberately has no omitempty, so an explicit off stays off.
+	FinishSound bool `json:"finishSound"`
+
+	// WindowWidth/WindowHeight are the last window size; 0 means the
+	// built-in default (1440x900).
+	WindowWidth  int `json:"windowWidth,omitempty"`
+	WindowHeight int `json:"windowHeight,omitempty"`
 }
 
 // CompressionSettings is the subset of Settings the runtime needs. Keeping it
@@ -101,14 +133,53 @@ func (s Settings) normalized() Settings {
 		s.CompressFloor = 10000
 		s.CompressPctSmall = 5
 		s.CompressPctMid = 8
-		s.MusicVolume = 30
+		s.MusicVolume = 25
+		s.SeasonalThemes = true
+		s.SeasonOverride = "auto"
+		s.FinishSound = true
 		s.Version = settingsVersion
+	}
+	if s.Version < 2 {
+		// The v1 -> v2 step: the seasonal themes did not exist when this
+		// file was written, so enable them now. This runs once — the file
+		// is rewritten at version 2+, and an explicit "off" saved at v2 is
+		// never switched back on here.
+		s.SeasonalThemes = true
+		if s.SeasonOverride == "" {
+			s.SeasonOverride = "auto"
+		}
+	}
+	if s.Version < 3 {
+		// The v2 -> v3 step: the finish sound did not exist yet.
+		s.FinishSound = true
 	}
 	if s.Version < settingsVersion {
 		s.Version = settingsVersion
 	}
+	switch strings.ToLower(s.ApprovalMode) {
+	case "zero", "balanced", "full", "custom":
+		s.ApprovalMode = strings.ToLower(s.ApprovalMode)
+	default:
+		s.ApprovalMode = ""
+	}
+	if s.WindowWidth < 0 || s.WindowWidth > 7680 {
+		s.WindowWidth = 0
+	}
+	if s.WindowHeight < 0 || s.WindowHeight > 7680 {
+		s.WindowHeight = 0
+	}
+	switch s.SeasonOverride {
+	case "auto", "winter", "christmas", "spring", "summer", "autumn":
+	default:
+		s.SeasonOverride = "auto"
+	}
 	if s.Theme != "light" && s.Theme != "system" {
 		s.Theme = "dark"
+	}
+	switch s.Layout {
+	case "wide", "focus", "inspector":
+	default:
+		s.Layout = "wide"
 	}
 	if !validHexColour(s.Accent) {
 		s.Accent = "#22d3ee"
@@ -234,15 +305,15 @@ func SaveWorkspace(dir string) error {
 	return UpdateSettings(func(s *Settings) { s.Workspace = dir })
 }
 
-// DefaultSandbox is where a fresh install keeps its tools: ~/Mech/Sandbox.
-// The folder is created if it is missing, because NewWorkspace needs a real
-// directory and the first launch should not need the operator to make one.
+// DefaultSandbox is where a fresh install keeps its tools: a disposable
+// scratch folder under the system temp directory (%TEMP%\mech-sandbox).
+// It is deliberately not a project folder — real workspaces arrive via the
+// saved workspace, `mech <dir>`, or the folder picker, and temp is the one
+// place "clear workspace" can never hurt anything that matters. The folder
+// is created if it is missing, because NewWorkspace needs a real directory
+// and the first launch should not need the operator to make one.
 func DefaultSandbox() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	dir := filepath.Join(home, "Mech", "Sandbox")
+	dir := filepath.Join(os.TempDir(), "mech-sandbox")
 	_ = os.MkdirAll(dir, 0o700)
 	return dir
 }
@@ -270,7 +341,7 @@ func StartupWorkspace(fallback string) string {
 func ClearSandbox(root string) (int, error) {
 	root = strings.TrimSpace(root)
 	if root == "" {
-		return 0, errors.New("no sandbox is open")
+		return 0, errors.New("no workspace is open")
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {

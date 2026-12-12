@@ -6,9 +6,10 @@ import (
 )
 
 // Skills are optional instruction packs. Build is always the base behaviour;
-// a skill adds focus, and the four that used to be modes (plan, ask, review,
+// a skill adds focus, and the ones that used to be modes (plan, review,
 // research) keep their tool gate so "review" still cannot write and "plan"
-// still cannot call anything.
+// still cannot call anything. Ask was retired entirely: Build with a
+// question is just a conversation.
 //
 // A skill is plain data: a name for the menu, a hint for the card, and the
 // sentences the model reads. Adding a built-in is adding one entry; operators
@@ -43,15 +44,6 @@ var builtinSkills = []Skill{
 		Builtin: true,
 		Prompt: "Produce a short numbered plan (3-6 steps) for the task. Do not call tools, " +
 			"do not write files, and keep code blocks under 10 lines. End by naming the first step.",
-	},
-	{
-		ID:      "ask",
-		Name:    "Ask",
-		Hint:    "Answer questions, change nothing",
-		Mode:    "ask",
-		Builtin: true,
-		Prompt: "Answer the question directly and concisely. Do not call tools and do not change " +
-			"anything. If the answer needs the workspace, say what you would read and why.",
 	},
 	{
 		ID:      "review",
@@ -201,8 +193,6 @@ func ModeOfSkill(sk Skill) Mode {
 	switch strings.ToLower(strings.TrimSpace(sk.Mode)) {
 	case "plan":
 		return ModePlan
-	case "ask":
-		return ModeAsk
 	case "review":
 		return ModeReview
 	case "research":
@@ -213,8 +203,6 @@ func ModeOfSkill(sk Skill) Mode {
 	switch sk.ID {
 	case "plan":
 		return ModePlan
-	case "ask":
-		return ModeAsk
 	case "review", "security":
 		return ModeReview
 	case "research":
@@ -232,7 +220,7 @@ func normaliseSkill(sk Skill) Skill {
 	sk.Prompt = strings.TrimSpace(sk.Prompt)
 	sk.Mode = strings.ToLower(strings.TrimSpace(sk.Mode))
 	switch sk.Mode {
-	case "plan", "ask", "review", "research", "build":
+	case "plan", "review", "research", "build":
 	default:
 		sk.Mode = "build"
 	}

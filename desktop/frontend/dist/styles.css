@@ -56,6 +56,7 @@
   --danger-wash: rgba(244, 115, 111, .11);
 
   --glass: rgba(13, 19, 26, .72);
+  --panel-bg: rgba(14, 20, 27, .90); /* dialogs/menus; each season tints it */
   --panel-fill: rgba(255, 255, 255, .035);
   --panel-fill-2: rgba(255, 255, 255, .055);
   --sunken: rgba(0, 0, 0, .30);
@@ -297,7 +298,7 @@ code {
   display: flex;
   gap: 7px;
   flex: none;
-  margin-right: var(--sp-1);
+  margin-left: var(--sp-2);
   --wails-draggable: no-drag;
 }
 .light {
@@ -847,7 +848,6 @@ code {
   flex: none;
 }
 .tag.live { color: var(--ok); border-color: rgba(61, 220, 151, .28); background: var(--ok-wash); }
-.tag.sim  { color: var(--mute); border-color: var(--line-2); background: rgba(255, 255, 255, .04); }
 
 .prose p { margin: 0 0 var(--sp-3); color: var(--fog); }
 .prose p:last-child { margin-bottom: 0; }
@@ -1197,6 +1197,61 @@ code {
     0 0 0 3px rgba(34, 211, 238, .09);
 }
 
+/* Slash autocomplete: anchored to the composer, opening upward over the
+   transcript. It is a completion list, not a dialog — the composer keeps
+   focus and the caret never moves. */
+.slash-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  max-height: min(46vh, 340px);
+  overflow-y: auto;
+  border-radius: var(--r-3);
+  border: 1px solid var(--line-3);
+  background: rgba(12, 18, 25, .96);
+  box-shadow: 0 18px 50px -12px rgba(0, 0, 0, .85);
+  padding: 4px;
+  scrollbar-width: thin;
+}
+.slash-menu[hidden] { display: none; }
+.slash-menu__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--r-2);
+  text-align: left;
+  cursor: pointer;
+}
+.slash-menu__row .cmd {
+  font-family: var(--mono);
+  font-size: var(--fs-2);
+  color: var(--accent-hi);
+  white-space: nowrap;
+  flex: none;
+}
+.slash-menu__row .desc {
+  font-size: var(--fs-3);
+  color: var(--mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slash-menu__row.is-sel { background: var(--accent-wash); }
+.slash-menu__row.is-sel .desc { color: var(--fog); }
+.slash-menu__foot {
+  padding: 6px 10px 4px;
+  font-family: var(--mono);
+  font-size: var(--fs-4);
+  color: var(--faint);
+  border-top: 1px solid var(--line-1);
+  margin-top: 4px;
+}
+html[data-theme="light"] .slash-menu { background: rgba(255, 255, 255, .97); }
+
 .composer__mode {
   display: grid;
   place-items: center;
@@ -1435,7 +1490,6 @@ body.has-overlay .review { opacity: 0; }
   transition: opacity var(--t-base) var(--ease), visibility 0s linear var(--t-base);
 }
 body[data-overlay="picker"]  #ovPicker,
-body[data-overlay="palette"] #ovPalette,
 body[data-overlay="help"]    #ovHelp,
 body[data-overlay="search"]  #ovSearch,
 body[data-overlay="key"]     #ovKey,
@@ -1453,7 +1507,7 @@ body[data-overlay="confirm"] #ovConfirm {
   max-height: min(80vh, 720px);
   border-radius: var(--r-4);
   overflow: hidden;
-  background: rgba(14, 20, 27, .90);
+  background: var(--panel-bg);
   backdrop-filter: blur(40px) saturate(150%);
   -webkit-backdrop-filter: blur(40px) saturate(150%);
   border: 1px solid var(--line-3);
@@ -1465,7 +1519,6 @@ body[data-overlay="confirm"] #ovConfirm {
   transition: transform var(--t-base) var(--ease);
 }
 body[data-overlay="picker"]  #ovPicker .panel,
-body[data-overlay="palette"] #ovPalette .panel,
 body[data-overlay="help"]    #ovHelp .panel,
 body[data-overlay="search"]  #ovSearch .panel,
 body[data-overlay="key"]     #ovKey .panel,
@@ -1641,7 +1694,7 @@ body[data-overlay="confirm"] #ovConfirm .panel {
 .pick-desc { display: block; margin-top: 1px; font-size: var(--fs-4); line-height: 1.5; color: var(--mute); }
 .pick-item.is-sel .pick-desc { color: var(--slate); }
 
-/* ── Key + search + palette + help ──────────────────────────────────────── */
+/* ── Key + search + help ──────────────────────────────────────── */
 
 .keymask {
   height: 40px;
@@ -1911,6 +1964,8 @@ body.drawer-open .scrim {
   .titlebar__center { display: none; }
   .titlebar__left { grid-column: 1; }
   .titlebar__right { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; gap: var(--sp-2); }
+  /* Even wrapped onto their own row, the window controls stay pinned right. */
+  .lights { margin-left: auto; }
   .path__text { max-width: 20ch; }
   .live { height: 22px; }
   .composer { grid-template-columns: auto auto minmax(0, 1fr) auto; width: calc(100% - 16px); margin: 0 auto var(--sp-2); }
@@ -2198,6 +2253,22 @@ mark {
   text-transform: uppercase;
 }
 .qb-flag { font-size: 12px; }
+.question-options { display: flex; flex-direction: column; gap: 6px; margin: 0 0 var(--sp-3); }
+.question-options:empty { display: none; }
+.question-opt {
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-2);
+  background: var(--sunken);
+  color: var(--slate);
+  cursor: pointer;
+  transition: border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+}
+.question-opt:hover { border-color: var(--accent-edge); color: var(--fog); }
+.question-opt.is-sel { border-color: var(--accent); background: var(--accent-wash); color: var(--fog); }
+.question-opt__label { font-weight: 600; }
+.question-opt__desc { display: block; font-size: var(--fs-3); color: var(--mute); margin-top: 2px; }
 .qb-head #questionBanner { flex: 1 1 auto; min-width: 0; }
 .qb-body {
   margin-top: 6px;
@@ -2343,6 +2414,7 @@ body[data-overlay="question"]  #ovQuestion,
 body[data-overlay="rename"]    #ovRename,
 body[data-overlay="settings"]  #ovSettings,
 body[data-overlay="skills"]    #ovSkills,
+body[data-overlay="bundles"]   #ovBundles,
 body[data-overlay="sessions"]  #ovSessions,
 body[data-overlay="setup"]     #ovSetup,
 body[data-overlay="speed"]     #ovSpeed {
@@ -2357,6 +2429,7 @@ body[data-overlay="question"]  #ovQuestion .panel,
 body[data-overlay="rename"]    #ovRename .panel,
 body[data-overlay="settings"]  #ovSettings .panel,
 body[data-overlay="skills"]    #ovSkills .panel,
+body[data-overlay="bundles"]   #ovBundles .panel,
 body[data-overlay="sessions"]  #ovSessions .panel,
 body[data-overlay="setup"]     #ovSetup .panel,
 body[data-overlay="speed"]     #ovSpeed .panel { transform: none; }
@@ -2476,6 +2549,201 @@ html[data-theme="light"] .btn--approve { color: #2a1a02; }
 html[data-theme="light"] .btn--danger { color: #2a0606; }
 html[data-theme="light"] .send { color: #04222a; }
 html[data-theme="light"] .live.offline { background: rgba(16, 24, 32, .04); }
+
+/* ── Seasonal pixel themes ───────────────────────────────────────────────
+   Direction unchanged — smoked-glass instrument, mono readouts — but the
+   deep field behind the glass is now a 320×180 pixel-art scene (#seasonBg,
+   drawn in app.js) and the single lamp takes the season's colour. Winter
+   snow, Christmas on Dec 24–27, sakura spring, summer, autumn leaves.
+   The accent itself is set inline by app.js while a season is active, so
+   these rules only carry what CSS owns: the void, the scrims that keep
+   prose readable over bright scenes, and each season's small signature
+   (garland lights at Christmas, sakura dots in spring).             */
+
+#seasonBg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  /* Cover-crop without distorting pixels: the canvas backing store is a
+     fixed 16:9 scene, so on a differently-shaped window the element box
+     stretches it — pixel art tolerates that, and anchoring the ground to
+     the bottom edge matters more than square pixels. */
+  opacity: 0;
+  transition: opacity 350ms var(--ease);
+}
+html[data-season]:not([data-season=""]) #seasonBg { opacity: 1; }
+html[data-season]:not([data-season=""]) #field { opacity: .10; }
+html[data-season]:not([data-season=""]) ::selection { background: var(--accent-edge); }
+html[data-season]:not([data-season=""]) .app {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .11),
+    inset 0 0 0 1px rgba(255, 255, 255, .035),
+    0 2px 4px rgba(0, 0, 0, .4),
+    0 40px 100px -24px rgba(0, 0, 0, .9),
+    0 0 90px -18px var(--accent-edge);
+}
+html[data-season]:not([data-season=""]) .titlebar {
+  background: linear-gradient(180deg, rgba(4, 8, 14, .44), rgba(4, 8, 14, .16));
+}
+html[data-season]:not([data-season=""]) .side {
+  background: linear-gradient(180deg, rgba(4, 8, 14, .50), rgba(4, 8, 14, .60));
+}
+html[data-season]:not([data-season=""]) .statusbar { background: rgba(3, 6, 10, .55); }
+html[data-season]:not([data-season=""]) .mark { filter: drop-shadow(0 0 7px var(--accent-edge)); }
+
+html[data-season="winter"] { --void: #050c17; --panel-bg: rgba(7, 14, 24, .92); }
+html[data-season="winter"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(125, 211, 252, .13), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(99, 102, 241, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="winter"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(6, 13, 24, .36), rgba(5, 10, 18, .64) 100%);
+}
+
+html[data-season="christmas"] { --void: #130509; --panel-bg: rgba(22, 8, 11, .92); }
+html[data-season="christmas"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(255, 107, 107, .12), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(74, 222, 128, .08), transparent 64%),
+    var(--void);
+}
+html[data-season="christmas"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(16, 6, 9, .36), rgba(10, 4, 7, .64) 100%);
+}
+html[data-season="christmas"] .titlebar { position: relative; }
+html[data-season="christmas"] .titlebar::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  height: 7px;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 5px 4px, #ff6b6b 2px, transparent 2.6px),
+    radial-gradient(circle at 19px 4px, #ffd166 2px, transparent 2.6px),
+    radial-gradient(circle at 33px 4px, #7bf1a8 2px, transparent 2.6px),
+    radial-gradient(circle at 47px 4px, #8ecbff 2px, transparent 2.6px);
+  background-size: 56px 7px;
+  background-repeat: repeat-x;
+  opacity: .9;
+}
+
+html[data-season="spring"] { --void: #180a16; --panel-bg: rgba(24, 9, 22, .92); }
+html[data-season="spring"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(255, 143, 179, .13), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(196, 141, 255, .09), transparent 64%),
+    var(--void);
+}
+html[data-season="spring"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(24, 8, 20, .34), rgba(14, 5, 12, .62) 100%);
+}
+html[data-season="spring"] .titlebar { position: relative; }
+html[data-season="spring"] .titlebar::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  height: 5px;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 6px 3px, rgba(255, 179, 200, .95) 1.8px, transparent 2.4px),
+    radial-gradient(circle at 26px 3px, rgba(255, 143, 179, .8) 1.5px, transparent 2.1px),
+    radial-gradient(circle at 44px 3px, rgba(255, 217, 228, .9) 1.8px, transparent 2.4px);
+  background-size: 52px 5px;
+  background-repeat: repeat-x;
+  opacity: .85;
+}
+
+html[data-season="summer"] { --void: #03222b; --panel-bg: rgba(3, 24, 30, .92); }
+html[data-season="summer"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(251, 191, 36, .12), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(45, 212, 191, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="summer"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(3, 20, 26, .30), rgba(2, 14, 18, .58) 100%);
+}
+/* Summer is the bright scene: white clouds drifting behind the sidebar
+   would wash its labels out, so its scrim runs darker than the others. */
+html[data-season="summer"] .side {
+  background: linear-gradient(180deg, rgba(3, 20, 26, .64), rgba(3, 20, 26, .74));
+}
+
+html[data-season="autumn"] { --void: #170b04; --panel-bg: rgba(24, 11, 4, .92); }
+html[data-season="autumn"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(251, 146, 60, .13), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(220, 38, 38, .08), transparent 64%),
+    var(--void);
+}
+html[data-season="autumn"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(22, 10, 4, .36), rgba(12, 6, 2, .64) 100%);
+}
+
+/* Light theme over a pixel scene: wash the art right down and put the
+   white scrims back, or dark scenes (winter night) would sit under dark
+   text in the sidebar. */
+html[data-theme="light"][data-season]:not([data-season=""]) #seasonBg { opacity: .38; }
+html[data-theme="light"][data-season]:not([data-season=""]) #field { opacity: .05; }
+html[data-theme="light"][data-season]:not([data-season=""]) .side { background: rgba(255, 255, 255, .62); }
+html[data-theme="light"][data-season]:not([data-season=""]) .titlebar {
+  background: linear-gradient(180deg, rgba(255, 255, 255, .74), rgba(255, 255, 255, .28));
+}
+html[data-theme="light"][data-season]:not([data-season=""]) .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(255, 255, 255, .74), rgba(255, 255, 255, .88) 100%);
+}
+html[data-theme="light"][data-season]:not([data-season=""]) .statusbar { background: rgba(255, 255, 255, .55); }
+
+/* Dialogs and menus wear the season too: tinted glass, accent-edged
+   border + head wash, instead of the same neutral charcoal year-round. */
+html[data-season]:not([data-season=""]) .panel {
+  border-color: var(--accent-edge);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .10),
+    0 0 0 1px rgba(0, 0, 0, .4),
+    0 32px 90px -18px rgba(0, 0, 0, .9),
+    0 0 40px -18px var(--accent-edge);
+}
+html[data-season]:not([data-season=""]) .panel__head {
+  background: linear-gradient(180deg, var(--accent-wash), rgba(255, 255, 255, .015));
+}
+html[data-season]:not([data-season=""]) .tabmenu,
+html[data-season]:not([data-season=""]) .toast,
+html[data-season]:not([data-season=""]) .volpop,
+html[data-season]:not([data-season=""]) .slash-menu,
+html[data-season]:not([data-season=""]) .drawer { background: var(--panel-bg); }
+html[data-season]:not([data-season=""]) .set-sec {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+html[data-theme="light"][data-season]:not([data-season=""]) .panel {
+  background: color-mix(in srgb, var(--accent) 9%, rgba(255, 255, 255, .94));
+}
+html[data-theme="light"][data-season]:not([data-season=""]) .tabmenu,
+html[data-theme="light"][data-season]:not([data-season=""]) .toast,
+html[data-theme="light"][data-season]:not([data-season=""]) .volpop,
+html[data-theme="light"][data-season]:not([data-season=""]) .slash-menu,
+html[data-theme="light"][data-season]:not([data-season=""]) .drawer {
+  background: color-mix(in srgb, var(--accent) 9%, #ffffff);
+}
+html[data-theme="light"][data-season]:not([data-season=""]) .set-sec {
+  background: color-mix(in srgb, var(--accent) 7%, rgba(255, 255, 255, .6));
+}
+
+#setAccent:disabled, #setAccentHex:disabled, #setSeasonOverride:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #seasonBg { transition: none; }
+}
 
 /* ── Compact transcript ────────────────────────────────────────────────── */
 
@@ -2601,11 +2869,18 @@ body.inspector-mode .drawer-only { display: grid; }
 .panel--settings .panel__body { overflow: auto; }
 .panel--skills { width: min(680px, 94vw); max-height: 86vh; }
 .panel--skills .panel__body { overflow: auto; }
+/* Two explicit columns: a grid's row height is its tallest cell, which
+   left a tall blank gap under the short Music section. Each column now
+   stacks its own sections tightly, independent of the other side. */
 .settings-body {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: 1fr 1fr;
   gap: var(--sp-4);
   align-items: start;
+}
+.set-col { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+@media (max-width: 760px) {
+  .settings-body { grid-template-columns: 1fr; }
 }
 .set-sec {
   border: 1px solid var(--hair);
@@ -2647,6 +2922,24 @@ body.inspector-mode .drawer-only { display: grid; }
 .set-note { color: var(--mute); font-size: var(--fs-3); line-height: 1.45; margin: 0; }
 .set-row .keyinput { min-width: 0; width: 100%; max-width: 260px; }
 .keyinput--short { max-width: 120px; }
+/* Themed selects: the native arrow/popup is the OS's white menu, which
+   looked broken (white options on white) against the dark glass. Custom
+   chevron + color-scheme so Chromium renders the popup in the theme. */
+select.keyinput {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+  cursor: pointer;
+  color-scheme: dark;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%239aa9b9' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px;
+}
+html[data-theme="light"] select.keyinput { color-scheme: light; }
+select.keyinput option { background-color: var(--ink-1); color: var(--fog); }
+select.keyinput option:checked { background: var(--accent-wash); color: var(--accent-hi); }
+select.keyinput:focus { border-color: var(--accent-edge); }
 input[type="color"] {
   width: 42px;
   height: 28px;
@@ -2705,6 +2998,56 @@ input[type="range"] { accent-color: var(--accent); width: 150px; max-width: 46vw
   letter-spacing: .08em;
   text-transform: uppercase;
 }
+/* Built-in skills bundled behind one dropdown button */
+.skill-group { margin-bottom: var(--sp-3); }
+.skill-group__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--hair);
+  border-radius: var(--r-2);
+  background: var(--sunken);
+  color: var(--slate);
+  font-family: var(--mono);
+  font-size: var(--fs-3);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.skill-group__head:hover { color: var(--fog); border-color: var(--accent-edge); }
+.skill-group__head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.skill-group__count {
+  color: var(--accent);
+  border: 1px solid var(--accent-edge);
+  border-radius: var(--r-pill);
+  padding: 0 7px;
+  font-size: var(--fs-4);
+  line-height: 1.6;
+}
+.skill-group__chev { margin-left: auto; transition: transform var(--t-fast) var(--ease); }
+.skill-group__head[aria-expanded="true"] .skill-group__chev { transform: rotate(90deg); }
+.skill-group .skill-list { margin-top: var(--sp-2); margin-bottom: 0; }
+
+/* Bundles: one-click skill+MCP+plugin sets */
+.panel--bundles { width: min(760px, 94vw); }
+.bundle-card {
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-3);
+  padding: var(--sp-4);
+  margin-bottom: var(--sp-3);
+  background: var(--panel-fill);
+}
+.bundle-card__head { display: flex; align-items: center; gap: var(--sp-2); }
+.bundle-card__head h3 { margin: 0; font-size: var(--fs-5); font-weight: 600; }
+.bundle-card__head .skill-tag { margin-left: auto; }
+.bundle-card .panel__p { margin-top: var(--sp-2); }
+.bundle-card__contents { font-size: var(--fs-3); line-height: 1.5; margin: 0 0 var(--sp-2); }
+.bundle-card__note { margin: 0 0 var(--sp-3); }
+.bundle-card__actions { display: flex; justify-content: flex-end; }
+
 .skill-add { display: grid; gap: var(--sp-2); }
 .skill-add .keyinput { max-width: none; }
 .skill-prompt { resize: vertical; min-height: 58px; }
@@ -2852,20 +3195,27 @@ html[data-theme="light"] .copy-btn { background: rgba(255, 255, 255, .92); }
 }
 
 /* ── speed test: Ookla, but tok/s ─────────────────────────────────── */
+/* The readout sits BELOW the gauge in normal flow. It used to be pulled up
+   over the needle with a negative margin, which is exactly the overlap
+   operators saw: the big number sat on top of the arc and hub. */
 .panel--speed { max-width: 520px; }
-.speed-gauge { width: min(320px, 82%); display: block; margin: 6px auto 0; }
+.panel--speed .panel__body { overflow-y: auto; }
+.speed-gauge { width: min(300px, 80%); display: block; margin: 2px auto 0; }
 .speed-arc-bg { fill: none; stroke: var(--accent-edge); stroke-width: 10; stroke-linecap: round; }
 .speed-arc { fill: none; stroke: var(--accent); stroke-width: 10; stroke-linecap: round;
   stroke-dasharray: 251.3; stroke-dashoffset: 251.3; transition: stroke-dashoffset .25s linear; }
 .speed-needle { stroke: var(--accent-hi); stroke-width: 3; stroke-linecap: round; }
 .speed-hub { fill: var(--accent); }
-.speed-big { font-family: var(--mono); font-size: 46px; line-height: 1.1; text-align: center;
-  color: var(--accent-hi); margin-top: -34px; }
+.speed-big { font-family: var(--mono); font-size: 46px; line-height: 1.05; text-align: center;
+  color: var(--accent-hi); margin-top: 2px; }
 .speed-unit { font-size: var(--fs-4); color: var(--fog); margin-left: 8px; }
-.speed-sub { text-align: center; color: var(--fog); font-family: var(--mono); font-size: var(--fs-4); }
-.speed-stats { display: flex; gap: 28px; justify-content: center; margin: 18px 0 6px; text-align: center; }
+.speed-sub { text-align: center; color: var(--fog); font-family: var(--mono); font-size: var(--fs-4);
+  overflow-wrap: anywhere; padding: 0 var(--sp-3); }
+.speed-stats { display: flex; flex-wrap: wrap; gap: 12px 28px; justify-content: center;
+  margin: 16px 0 6px; text-align: center; }
+.speed-stats > div { min-width: 0; }
 .speed-k { display: block; font-size: 10px; letter-spacing: .12em; color: var(--fog); margin-bottom: 4px; }
-.speed-stats b { font-family: var(--mono); font-size: 17px; color: var(--accent-hi); }
+.speed-stats b { font-family: var(--mono); font-size: 17px; color: var(--accent-hi); white-space: nowrap; }
 .speed-go { display: block; margin: 12px auto 2px; padding: 10px 46px; border-radius: 999px; font-weight: 700; }
 .speed-go:disabled { opacity: .55; cursor: default; }
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -48,6 +49,69 @@ func FetchURLs(urls []string) (string, error) {
 	return strings.TrimRight(b.String(), "\n"), nil
 }
 
+// HTTPRequest makes one API-style request — any method, custom headers and
+// body — and returns the status line, response headers and the raw body
+// (truncated). Unlike fetch, a 4xx/5xx is a successful observation here:
+// the body is usually the point.
+func HTTPRequest(method, raw string, headers map[string]string, body string) (string, error) {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead:
+	default:
+		return "", fmt.Errorf("unsupported method %q", method)
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("only http and https links can be fetched")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var rdr io.Reader
+	if body != "" {
+		rdr = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), rdr)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "MechGo/1.0 (+https://github.com/RGXOnYT/Mech)")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := webClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, MaxFetchBytes))
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s\n", method, u.Redacted())
+	fmt.Fprintf(&b, "HTTP %s\n", resp.Status)
+	keys := make([]string, 0, len(resp.Header))
+	for k := range resp.Header {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for i, k := range keys {
+		if i >= 15 {
+			break
+		}
+		fmt.Fprintf(&b, "%s: %s\n", k, truncateRunes(strings.Join(resp.Header[k], ", "), 200))
+	}
+	b.WriteString("\n")
+	b.WriteString(truncateRunes(string(rawBody), 12000))
+	return strings.TrimRight(b.String(), "\n"), nil
+}
+
 // fetchOne fetches a page and flattens it to text.
 func fetchOne(raw string) (string, error) {
 	u, err := url.Parse(raw)
@@ -63,7 +127,7 @@ func fetchOne(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "MechGo/1.0 (+https://github.com/mech)")
+	req.Header.Set("User-Agent", "MechGo/1.0 (+https://github.com/RGXOnYT/Mech)")
 	resp, err := webClient.Do(req)
 	if err != nil {
 		return "", err

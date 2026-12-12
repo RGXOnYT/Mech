@@ -1,6 +1,7 @@
 package mech
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -17,17 +18,17 @@ import (
 var AllowedTools = []string{
 	// files
 	"read_file", "multi_read", "write_file", "edit_file", "multi_edit",
-	"list_files", "dir", "mass_delete",
+	"list_files", "dir", "mass_delete", "patch", "format_file",
 	// find
 	"search", "grep", "glob",
 	// the agent's own bookkeeping
-	"todo", "questionnaire",
+	"todo", "questionnaire", "remember",
 	// delegation
 	"subagent",
 	// the machine
-	"powershell", "cmd", "git", "clone_repo", "open_app", "close_app",
+	"powershell", "cmd", "git", "clone_repo", "open_app", "close_app", "process",
 	// the web and the screen
-	"websearch", "fetch", "screenshot",
+	"websearch", "fetch", "http_request", "screenshot",
 }
 
 // ReadOnlyTools are the tools a subagent may call. A subagent investigates:
@@ -143,6 +144,21 @@ func DescribeTool(call ToolCall) string {
 		return fmt.Sprintf("delete %d paths", len(call.Strings("paths")))
 	case "todo":
 		return "todo " + call.Arg("action") + ": " + clipRunes(strings.TrimSpace(call.Arg("text")), 60)
+	case "remember":
+		return "remember: " + clipRunes(strings.TrimSpace(call.Arg("text")), 80)
+	case "patch":
+		return fmt.Sprintf("apply patch (%d bytes, %d file(s))", len(call.Arg("patch")), len(patchPaths(call.Arg("patch"))))
+	case "format_file":
+		return "format " + call.Arg("path")
+	case "process":
+		if a := call.Arg("action"); a == "start" {
+			return "start process: " + clipRunes(strings.TrimSpace(call.Arg("command")), 80)
+		} else if id := call.Arg("id"); id != "" {
+			return "process " + a + " " + id
+		}
+		return "process " + call.Arg("action")
+	case "http_request":
+		return clipRunes(strings.ToUpper(call.Arg("method"))+" "+call.Arg("url"), 90)
 	case "questionnaire":
 		return "ask the operator: " + clipRunes(strings.TrimSpace(call.Arg("questions")), 80)
 	case "powershell":
@@ -164,6 +180,12 @@ func DescribeTool(call ToolCall) string {
 	case "screenshot":
 		return "capture the screen"
 	default:
+		if strings.HasPrefix(call.Name, "mcp__") {
+			return "mcp tool " + strings.ReplaceAll(strings.TrimPrefix(call.Name, "mcp__"), "__", " / ")
+		}
+		if strings.HasPrefix(call.Name, "plugin__") {
+			return "plugin tool " + strings.ReplaceAll(strings.TrimPrefix(call.Name, "plugin__"), "__", " / ")
+		}
 		return call.Name + " (not available)"
 	}
 }
@@ -189,6 +211,12 @@ func ExecuteTool(ws *Workspace, call ToolCall) ToolOutcome {
 			Summary: call.Name + " is not an available tool",
 			Detail:  "Tool not available: " + call.Name,
 		}
+	}
+	/* Snapshot first, here rather than in the runtime, so subagent writes
+	   are covered too. Best-effort: a failed snapshot never blocks a call
+	   the operator already approved. */
+	if rels := mutatingToolPaths(call); len(rels) > 0 {
+		_ = CaptureSnapshot(ws, call.Name, rels)
 	}
 	switch call.Name {
 	case "read_file":
@@ -250,6 +278,45 @@ func ExecuteTool(ws *Workspace, call ToolCall) ToolOutcome {
 			return failure(err)
 		}
 		return ToolOutcome{true, body, body}
+	case "remember":
+		text := strings.TrimSpace(call.Arg("text"))
+		if text == "" {
+			return ToolOutcome{false, "nothing to remember", "Error: the remember tool needs the fact to save in text"}
+		}
+		if err := AddMemory(text); err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "remembered", "Saved to long-term memory: " + text}
+	case "patch":
+		body, err := ws.ApplyPatch(call.Arg("patch"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, strings.SplitN(body, "\n", 2)[0], body}
+	case "format_file":
+		body, err := ws.FormatFile(call.Arg("path"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, body, body}
+	case "process":
+		body, err := ws.ProcessAction(call.Arg("action"), call.Arg("command"), call.Arg("id"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, "process " + call.Arg("action"), body}
+	case "http_request":
+		var headers map[string]string
+		if h := strings.TrimSpace(call.Arg("headers")); h != "" {
+			if err := json.Unmarshal([]byte(h), &headers); err != nil {
+				return ToolOutcome{false, "bad headers", "Error: headers must be a JSON object of strings: " + err.Error()}
+			}
+		}
+		out, err := HTTPRequest(call.Arg("method"), call.Arg("url"), headers, call.Arg("body"))
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, clipRunes(strings.ToUpper(call.Arg("method"))+" "+call.Arg("url"), 80), out}
 	case "list_files":
 		listing, err := ws.ListFiles(call.Arg("path"))
 		if err != nil {

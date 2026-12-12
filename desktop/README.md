@@ -25,21 +25,28 @@ build/bin/mech.exe              # the window
 build/bin/mech.exe -headless    # the same UI over http://127.0.0.1:8765
 ```
 
-`MECH_MOCK=1` forces the fixture runtime, so the app is explorable with no
-API key and no spend.
+On launch the app quietly fetches the live model catalog of every
+connected provider (saved key, or a keyless local daemon such as Ollama)
+in the background, so the picker opens on the real list. With no provider
+connected it starts offline: the window, settings and transcripts work,
+and runs refuse until a key is added. There is no fixture mode.
 
 ## Verify
 
 ```
-MECH_MOCK=1 build/bin/mech.exe -headless -addr 127.0.0.1:8770 &
-node verify.js http://127.0.0.1:8770/
+node verify.js
 ```
 
-44 checks drive the shipped front end in headless Chromium against the built
-exe: the approval gate appearing from a real run, the write preview, the
-slash commands, the picker draft and apply, the workspace switch, no console
-errors, no horizontal overflow at 420/900/1440px. Screenshots land in
-`shots/`.
+Self-contained: spawns a stub OpenAI-compatible provider (this harness
+only — the app has no fixture mode) and a headless mech against it with a
+throwaway profile, then drives the real front end in headless Chromium:
+the live approval gate from a real tool proposal, the write preview, the
+slash autocomplete, the picker draft and apply, the workspace switch, no
+console errors, no horizontal overflow at 420/900/1440px. Against an
+already-running instance instead: `node verify.js http://127.0.0.1:8770/`
+(start it with `MECH_BASE_URL` at a stub for the gate checks to be live).
+
+Screenshots land in `shots/`.
 
 `node cmdcheck.js http://127.0.0.1:8770/` runs all 13 slash commands against
 the app and prints what each one changed.
@@ -51,11 +58,12 @@ the app and prints what each one changed.
 | Enter | send |
 | Ctrl+J / Shift+Enter | newline |
 | Ctrl+K | model, provider, effort |
-| Ctrl+L | slash commands |
+| Ctrl+L | slash autocomplete in the composer |
+| / (in composer) | slash commands, completed inline (Tab/↑↓/Enter) |
 | Ctrl+F | search the transcript |
 | Ctrl+/ or F1 | help |
 | Ctrl+Y / Ctrl+N | approve / deny (deny wins while a call is pending) |
-| Ctrl+C | stop the run (the Stop button does the same) |
+| Ctrl+C | copy highlighted text; with nothing highlighted, stop the run (Esc and the Stop button do the same) |
 | Ctrl+T | new session |
 | Ctrl+W | close the session |
 | Ctrl+M | mute / unmute the background music |
@@ -82,9 +90,9 @@ you must be able to see at a glance.
 ## The tools
 
 `read_file` `multi_read` `write_file` `edit_file` `multi_edit` `list_files`
-`dir` `mass_delete` `search` `grep` `glob` `todo` `questionnaire` `subagent`
-`powershell` `cmd` `git` `clone_repo` `open_app` `close_app` `websearch`
-`fetch` `screenshot`
+`dir` `mass_delete` `patch` `format_file` `search` `grep` `glob` `todo`
+`questionnaire` `subagent` `remember` `powershell` `cmd` `git` `clone_repo`
+`open_app` `close_app` `process` `websearch` `fetch` `http_request` `screenshot`
 
 - `multi_read`, `multi_edit` and `mass_delete` do several files in one call.
   A multi-edit is all or nothing: every edit is checked before any file is
@@ -95,6 +103,47 @@ you must be able to see at a glance.
   their output captured. They always ask.
 - `websearch` and `fetch` need no key.
 - `todo` keeps the agent's task list; it shows in the inspector.
+- `remember` saves one fact to long-term memory (`%LOCALAPPDATA%\mech\memory.md`),
+  which is injected into every future prompt. The operator approves each save;
+  `/memory` views, adds and clears it by hand.
+- Standing instructions load themselves (OpenCode-style): a global
+  `AGENTS.md` from the profile directory plus the workspace's `AGENTS.md`,
+  `.mech/rules.md`, `MECH_RULES.md` or `.mechrules` ride along on every
+  prompt. `/rules` pins a snapshot into the session on demand.
+- File-changing tools (`write_file`, `edit_file`, `multi_edit`, `mass_delete`)
+  snapshot the touched files first (OpenCode-style); `/undo` restores the
+  newest snapshot, `/snapshots` counts them. Shell/git effects aren't captured.
+- MCP servers (Hermes/OpenCode-style): declare them in `mcp.json` in the profile
+  directory or `.mech/mcp.json` in the workspace (`mcpServers`/`mcp_servers`
+  with `command`/`args`/`env`; an array command works too). They're spawned
+  over stdio at startup, and their tools register as `mcp__<server>__<tool>`
+  behind the same approval gate as built-ins. `/mcp` shows status and tools;
+  `/mcp reload` restarts them.
+- Plugins (npm/npx): like MCP servers, plus hooks. Declare them in
+  `plugins.json` (profile dir or `.mech/plugins.json`) as spawn configs, or
+  by bare npm name / local `.js` path — `/plugin install <npm-name|./path.js>`
+  records the entry (npm names run via `npx -y`, local files via `node`) and
+  starts it; `/plugin remove <name>` and `/plugin reload` manage the set.
+  Plugin tools register as `plugin__<name>__<tool>`; a plugin may also
+  advertise `beforeTool` (deny or rewrite a call's arguments, before the
+  approval prompt) and `afterTool` (rewrite the result) hooks in its
+  initialize capabilities. See `../examples/plugin-echo/` for a zero-dependency
+  Node plugin speaking the whole protocol.
+- `patch` applies a unified diff (several files, create/delete/rename),
+  all-or-nothing like `multi_edit`, and snapshotted like the other file tools.
+- `format_file` runs the project's formatter (gofmt, prettier, ruff/black,
+  rustfmt) over one file; a missing formatter is a named error.
+- `process` manages background processes in the workspace: `start` a dev
+  server or watcher, `poll` its output, `kill` it, `list` them.
+- `http_request` makes API-style calls (any method, headers, body) and returns
+  status, response headers and body — including error statuses, which are the
+  point when debugging an API.
+- Providers: besides OpenRouter/OpenAI/Anthropic/Gemini/OpenCode/Ollama, the
+  picker carries Z.ai, DeepSeek, Groq, Mistral, xAI, Moonshot (Kimi), MiniMax,
+  Qwen (DashScope), Together, Fireworks, Cerebras, SiliconFlow, Perplexity,
+  Cohere, LM Studio (keyless local) and Vercel AI Gateway — all
+  OpenAI-compatible, keys via Settings → Providers or `/connect`. Aliases like
+  `z.ai` and `kimi` parse too.
 - `questionnaire` asks *you* a question and waits for the answer. The question
   opens in its own panel with a toast, and the answer goes back to the run.
 - `subagent` delegates. `kind` picks the flavour: `research`, `testing`,
@@ -111,7 +160,7 @@ change anything is never offered the tools that would.
 
 ## Commands
 
-`/goal` `/style` `/rules` `/autonomy` `/budget` `/tools` `/profile` `/theme`
+`/goal` `/style` `/rules` `/memory` `/undo` `/snapshots` `/mcp` `/plugin` `/autonomy` `/budget` `/tools` `/profile` `/theme`
 `/layout` `/font` `/compact` `/templates` `/notes` `/compare` `/pin`
 `/replay` `/history` `/export` `/fork` `/resume` `/rename` `/status`
 `/keybinds` `/mode` `/effort` `/model` `/connect` `/keys` `/workspace`
@@ -151,6 +200,14 @@ change anything is never offered the tools that would.
   moves it; the runtime's pointer moves with it. The chosen folder is saved to
   `%LOCALAPPDATA%\mech\settings.json` and reopened on the next launch (a folder
   that has since been deleted falls back to the working directory).
+- Seasonal pixel art (Settings → Appearance, on by default): a 320×180
+  pixel scene behind the glass follows the date — winter snow (Dec outside
+  Dec 24–27, plus Jan/Feb), Christmas on Dec 24–27, sakura spring with a
+  torii and pagoda, summer beach, autumn maples — and the season recolours
+  the accent lamp while it is active (your own accent colour is paused,
+  not overwritten). The Season picker forces a preview; turning Seasonal
+  pixel art off restores the plain deep field and your accent. `?season=spring`
+  (or `=off`) previews without touching saved settings.
 - The ♪ button in the top bar mutes the background track (volume 0.3, looping);
   Ctrl+M does the same and the choice is kept in `localStorage`. Browsers hold
   autoplay back until a gesture, so the track starts on the first click or

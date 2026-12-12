@@ -10,7 +10,7 @@ import (
 func TestResumeRestoresTheDraftAndSessionSettings(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.PushEntry(TranscriptEntry{Kind: EntryUser, Text: "keep me"})
 	s.Draft = "half a thought"
@@ -30,7 +30,7 @@ func TestResumeRestoresTheDraftAndSessionSettings(t *testing.T) {
 		t.Error("the saved summary does not mention the draft")
 	}
 
-	b := NewApp(NewMockRuntime(), nil, "proj")
+	b := NewApp(NewFakeRuntime(), nil, "proj")
 	b.Resume(1)
 	got := b.Manager().ActiveSession()
 	if got.Draft != "half a thought" {
@@ -42,7 +42,7 @@ func TestResumeRestoresTheDraftAndSessionSettings(t *testing.T) {
 
 	// The window's switcher resumes by stable id, not by a list position that
 	// may have shifted when another conversation was saved.
-	c := NewApp(NewMockRuntime(), nil, "proj")
+	c := NewApp(NewFakeRuntime(), nil, "proj")
 	c.ResumeSaved(list[0].ID)
 	if got := c.Manager().ActiveSession(); got.Draft != "half a thought" {
 		t.Errorf("resume by id draft = %q, want the unsent text back", got.Draft)

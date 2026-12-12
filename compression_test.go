@@ -87,7 +87,7 @@ func TestReportedContextWindowWinsOverTheEstimate(t *testing.T) {
 // The app must pass a fetched model's reported window to the live runtime that
 // draws the meter, so the display and the compressor agree.
 func TestSetModelInfoFeedsTheRuntimeWindow(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	keys := map[ProviderID]string{OpenRouter: "sk-test-not-real"}
 	rt, err := NewLiveRuntime(keys, OpenRouter, "some-future-model", EffortMedium, nil)
 	if err != nil {

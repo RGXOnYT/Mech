@@ -32,7 +32,7 @@ func (c *captureRuntime) Close()                      {}
 
 func TestAttachStoresImagesAndText(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 
 	png := []byte("\x89PNG\r\n\x1a\noperator-picture")
 	img, err := a.Attach("shot.png", "image/png", png)
@@ -63,7 +63,7 @@ func TestAttachStoresImagesAndText(t *testing.T) {
 
 func TestAttachRejectsBinaries(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 
 	for _, tc := range []struct {
 		name string
@@ -136,7 +136,7 @@ func TestSubmitCarriesAttachments(t *testing.T) {
 
 func TestSubmitAttachmentOnlyUsesADefaultPrompt(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	if _, err := a.Attach("notes.txt", "text/plain", []byte("contents")); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestSubmitAttachmentOnlyUsesADefaultPrompt(t *testing.T) {
 
 func TestAttachmentsSurviveSaveAndResume(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	att, err := a.Attach("notes.txt", "text/plain", []byte("keep me"))
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func TestAttachmentsSurviveSaveAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b := NewApp(NewMockRuntime(), nil, "proj")
+	b := NewApp(NewFakeRuntime(), nil, "proj")
 	list := SavedSessionList()
 	if len(list) != 1 {
 		t.Fatalf("saved list = %d", len(list))
@@ -186,7 +186,7 @@ func TestAttachmentsSurviveSaveAndResume(t *testing.T) {
 
 func TestDetachRemovesTheStoredFile(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	att, err := a.Attach("notes.txt", "text/plain", []byte("remove me"))
 	if err != nil {
 		t.Fatal(err)

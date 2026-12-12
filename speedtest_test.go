@@ -10,7 +10,7 @@ import (
 // ApplyEvent directly and backdates the bench clock to known offsets. Phase 1
 // is the tiny ping request; phase 2 is the long tok/s run.
 func TestSpeedTestMeasuresTokPerSec(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.mgr.ActiveSession()
 
 	cmds := a.cmdSpeedTest(s.ID)
@@ -25,7 +25,7 @@ func TestSpeedTestMeasuresTokPerSec(t *testing.T) {
 	a.ApplyEvent(Event{Kind: EvRunStarted, SessionID: s.ID, TaskID: "t1"})
 	a.bench.started = time.Now().Add(-200 * time.Millisecond)
 	a.ApplyEvent(Event{Kind: EvAssistantDelta, SessionID: s.ID, TaskID: "t1",
-		Text: "ok", Simulated: true})
+		Text: "ok"})
 	cmds = a.ApplyEvent(Event{Kind: EvRunFinished, SessionID: s.ID, TaskID: "t1"})
 	if len(cmds) != 1 || cmds[0].Kind != EffectStartRun || cmds[0].Prompt != speedPrompt {
 		t.Fatalf("after ping, cmds = %+v, want the download run chained", cmds)
@@ -39,7 +39,7 @@ func TestSpeedTestMeasuresTokPerSec(t *testing.T) {
 	a.ApplyEvent(Event{Kind: EvRunStarted, SessionID: s.ID, TaskID: "t2"})
 	a.bench.started = time.Now().Add(-1 * time.Second)
 	a.ApplyEvent(Event{Kind: EvAssistantDelta, SessionID: s.ID, TaskID: "t2",
-		Text: strings.Repeat("abcd", 100), Simulated: true})
+		Text: strings.Repeat("abcd", 100)})
 	a.ApplyEvent(Event{Kind: EvRunFinished, SessionID: s.ID, TaskID: "t2"})
 
 	r := a.speed
@@ -52,9 +52,6 @@ func TestSpeedTestMeasuresTokPerSec(t *testing.T) {
 	if r.OutTokens != 100 {
 		t.Errorf("OutTokens = %d, want 100", r.OutTokens)
 	}
-	if !r.Simulated {
-		t.Error("mock deltas must stay labelled Simulated")
-	}
 	last := s.Transcript[len(s.Transcript)-1]
 	if !strings.Contains(last.Text, "tok/s down") {
 		t.Errorf("result row = %q, want a SPEED TEST line with tok/s", last.Text)
@@ -65,7 +62,7 @@ func TestSpeedTestMeasuresTokPerSec(t *testing.T) {
 }
 
 func TestSpeedTestSlashAndOfflineGuard(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.mgr.ActiveSession()
 	s.Draft = "/speedtest"
 	cmds := a.Submit()
@@ -109,10 +106,10 @@ func TestRememberTargetPersistsSelection(t *testing.T) {
 		t.Errorf("PickRuntime restored %+v, want ollama/ornith-1.0-9b", tgt)
 	}
 
-	// A mock session must never clobber the saved live selection.
-	a2 := NewApp(NewMockRuntime(), nil, "proj")
+	// A fake session must never clobber the saved live selection.
+	a2 := NewApp(NewFakeRuntime(), nil, "proj")
 	a2.rememberTarget()
 	if got := LoadSettings().Provider; got != "ollama" {
-		t.Errorf("mock rememberTarget clobbered provider to %q", got)
+		t.Errorf("fake rememberTarget clobbered provider to %q", got)
 	}
 }

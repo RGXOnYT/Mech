@@ -10,14 +10,14 @@ import (
 // key events, so they need the same guarantees the key path has.
 
 func TestSnapshotCarriesTheLiveState(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	snap := a.Snapshot()
 
-	if snap.Provider != string(Mock) {
-		t.Fatalf("provider = %q, want mock", snap.Provider)
+	if snap.Provider != string(Offline) {
+		t.Fatalf("provider = %q, want offline", snap.Provider)
 	}
 	if snap.Live {
-		t.Fatal("mock runtime must not report as live")
+		t.Fatal("fake runtime must not report as live")
 	}
 	if len(snap.Sessions) != 1 {
 		t.Fatalf("sessions = %d, want 1", len(snap.Sessions))
@@ -34,10 +34,10 @@ func TestSnapshotCarriesTheLiveState(t *testing.T) {
 }
 
 func TestSetModeAndSelectSession(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
-	a.SetMode(ModeAsk)
-	if got := a.Snapshot().Sessions[0].Mode; got != "ask" {
-		t.Fatalf("mode = %q, want ask", got)
+	a := NewApp(NewFakeRuntime(), nil, "proj")
+	a.SetMode(ModeReview)
+	if got := a.Snapshot().Sessions[0].Mode; got != "review" {
+		t.Fatalf("mode = %q, want review", got)
 	}
 
 	second := a.NewSession()
@@ -54,7 +54,7 @@ func TestSetModeAndSelectSession(t *testing.T) {
 }
 
 func TestDecideResolvesTheCallItWasGiven(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.PendingApprovals = []PendingApproval{
 		{CallID: "one", Tool: "write_file", Reason: "write a"},
@@ -85,7 +85,7 @@ func TestApprovalPreviewShowsBothSidesOfAWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := NewApp(NewMockRuntime(), ws, "proj")
+	a := NewApp(NewFakeRuntime(), ws, "proj")
 	s := a.Manager().ActiveSession()
 	s.PendingApprovals = []PendingApproval{{
 		CallID: "c1", Tool: "write_file", Reason: "write a.txt",
@@ -108,7 +108,7 @@ func TestApprovalPreviewShowsBothSidesOfAWrite(t *testing.T) {
 }
 
 func TestSaveAPIKeyDoesNotEchoTheKey(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	cmds := a.SaveAPIKey(OpenAI, "sk-test-not-a-real-key")
 	if len(cmds) == 0 {
 		t.Fatal("saving a key must ask the host to swap the runtime")
@@ -129,7 +129,7 @@ func TestApprovalPreviewShowsBothSidesOfAnEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := NewApp(NewMockRuntime(), ws, "proj")
+	a := NewApp(NewFakeRuntime(), ws, "proj")
 	s := a.Manager().ActiveSession()
 	s.PendingApprovals = []PendingApproval{{
 		CallID: "c1", Tool: "edit_file", Reason: "edit a.txt",
@@ -148,5 +148,33 @@ func TestApprovalPreviewShowsBothSidesOfAnEdit(t *testing.T) {
 	}
 	if len(snap.Pending.New) != 3 || snap.Pending.New[1] != "TWO" {
 		t.Fatalf("new side = %q, want the file as it would be", snap.Pending.New)
+	}
+}
+
+func TestApprovalPreviewShowsBothSidesOfAMultiEdit(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\ntwo\nthree\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := NewWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp(NewFakeRuntime(), ws, "proj")
+	s := a.Manager().ActiveSession()
+	s.PendingApprovals = []PendingApproval{{
+		CallID: "c1", Tool: "multi_edit", Reason: "edit a.txt (2 edits)",
+		Args: map[string]string{"edits": `[{"path":"a.txt","old_text":"one","new_text":"ONE"},{"path":"a.txt","old_text":"two","new_text":"TWO"}]`},
+	}}
+
+	snap := a.Snapshot()
+	if snap.Pending == nil || snap.Pending.Path != "a.txt" {
+		t.Fatalf("pending = %+v, want a preview for a.txt", snap.Pending)
+	}
+	if len(snap.Pending.Old) != 3 || snap.Pending.Old[0] != "one" {
+		t.Fatalf("old side = %q, want the file as it is", snap.Pending.Old)
+	}
+	if len(snap.Pending.New) != 3 || snap.Pending.New[0] != "ONE" || snap.Pending.New[1] != "TWO" {
+		t.Fatalf("new side = %q, want both edits applied", snap.Pending.New)
 	}
 }

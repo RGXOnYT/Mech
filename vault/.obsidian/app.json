@@ -1,0 +1,7 @@
+{
+  "alwaysUpdateLinks": true,
+  "newFileLocation": "folder",
+  "attachmentFolderPath": "./assets",
+  "showUnsupportedFiles": true,
+  "useMarkdownLinks": false
+}

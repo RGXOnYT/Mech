@@ -10,14 +10,18 @@ package mech
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Ceilings on tool output. A model asking for a 2 GiB file gets an error, not
@@ -55,6 +59,12 @@ type Workspace struct {
 	// Todos is the project's todo list. The tool executor and the window
 	// both hold this workspace, so both see the same list.
 	Todos *TodoStore
+
+	// Background processes (processes.go), lazily initialized under the lock
+	// so a Workspace built by hand in a test still works.
+	procsMu sync.Mutex
+	procs   map[string]*bgProcess
+	procSeq int
 }
 
 // NewWorkspace returns a sandbox rooted at dir, which must already exist.
@@ -210,6 +220,81 @@ func (w *Workspace) WriteFile(rel, content string) (string, error) {
 		verb = "Updated"
 	}
 	return fmt.Sprintf("%s %s (%d bytes)", verb, w.rel(full), len(content)), nil
+}
+
+// FormatFile runs the project's formatter over one file: gofmt for Go,
+// prettier for the web/data extensions, ruff (or black) for Python,
+// rustfmt for Rust. A missing formatter is a named error, not a silent
+// pass — the model should know formatting did not happen.
+func (w *Workspace) FormatFile(rel string) (string, error) {
+	full, err := w.Resolve(rel)
+	if err != nil {
+		return "", err
+	}
+	fi, err := os.Stat(full)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", ErrNotFound, rel)
+	}
+	if fi.IsDir() {
+		return "", fmt.Errorf("%w: %s", ErrIsDir, rel)
+	}
+	ext := strings.ToLower(filepath.Ext(full))
+	var name string
+	var args []string
+	need := func(candidates ...string) (string, bool) {
+		for _, c := range candidates {
+			if p, err := exec.LookPath(c); err == nil {
+				return p, true
+			}
+		}
+		return "", false
+	}
+	switch ext {
+	case ".go":
+		name, args = "gofmt", []string{"-w", full}
+	case ".py":
+		if p, ok := need("ruff"); ok {
+			name, args = p, []string{"format", full}
+		} else if p, ok := need("black"); ok {
+			name, args = p, []string{full}
+		} else {
+			return "", fmt.Errorf("no Python formatter found (install ruff or black) for %s", rel)
+		}
+	case ".js", ".jsx", ".ts", ".tsx", ".json", ".md", ".markdown", ".html", ".css", ".scss", ".yaml", ".yml", ".vue", ".svelte":
+		p, ok := need("prettier")
+		if !ok {
+			return "", fmt.Errorf("prettier not found for %s (npm i -g prettier, or npx prettier)", rel)
+		}
+		name, args = p, []string{"--write", full}
+	case ".rs":
+		name, args = "rustfmt", []string{full}
+	default:
+		return "", fmt.Errorf("no formatter configured for %s files (%s)", ext, rel)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = w.root
+	out, err := cmd.CombinedOutput()
+	text := clipOutput(string(out))
+	if ctx.Err() == context.DeadlineExceeded {
+		return "", fmt.Errorf("%s timed out on %s", filepath.Base(name), rel)
+	}
+	if err != nil {
+		if text != "" {
+			return "", fmt.Errorf("%s failed: %v\n%s", filepath.Base(name), err, text)
+		}
+		return "", fmt.Errorf("%s failed: %v", filepath.Base(name), err)
+	}
+	fi, err = os.Stat(full)
+	if err != nil {
+		return "", err
+	}
+	summary := fmt.Sprintf("formatted %s with %s (%d bytes)", rel, filepath.Base(name), fi.Size())
+	if text != "" {
+		summary += "\n" + text
+	}
+	return summary, nil
 }
 
 // EditFile replaces a snippet in a file. The old text must be unique unless

@@ -8,7 +8,7 @@ import (
 // The goal the operator set must reach the model. It used to live only in the
 // chrome: the model was asked a question with no idea what it was for.
 func TestSubmitSendsTheSessionGoalToTheModel(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.Goal = "ship the exporter"
 	a.SetDraft("start")
@@ -34,7 +34,7 @@ func TestSubmitSendsTheSessionGoalToTheModel(t *testing.T) {
 // A tab that has never been used takes its name from the first prompt, so a
 // workspace full of "New session" tabs is still readable.
 func TestSubmitTitlesTheFirstPrompt(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	a.SetDraft("rename the exporter to ships.go")
 
@@ -58,7 +58,7 @@ func TestSubmitTitlesTheFirstPrompt(t *testing.T) {
 // Closing a running tab must stop the run: the provider would keep billing
 // for work nobody can see any more.
 func TestClosingARunningTabCancelsTheRun(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.NewSession()
 	s := a.Manager().ActiveSession()
 	s.ActiveTask = "task-1"
@@ -78,7 +78,7 @@ func TestClosingARunningTabCancelsTheRun(t *testing.T) {
 // A tab with a pending approval is not closed and its run is not stopped: the
 // operator still has to answer the gate.
 func TestClosingATabWithAPendingApprovalKeepsIt(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.NewSession()
 	s := a.Manager().ActiveSession()
 	s.ActiveTask = "task-1"
@@ -96,7 +96,7 @@ func TestClosingATabWithAPendingApprovalKeepsIt(t *testing.T) {
 // The match count belongs to the transcript: clearing the transcript clears
 // the count too.
 func TestClearRefreshesTheSearchCount(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.PushEntry(TranscriptEntry{Kind: EntryAssistant, Text: "find the needle"})
 	a.SetSearch("needle")
@@ -113,7 +113,7 @@ func TestClearRefreshesTheSearchCount(t *testing.T) {
 // A tab holding unsent text must not vanish on a stray close: the first
 // request keeps the text, the second one throws it away on purpose.
 func TestClosingASessionWithADraftAsksTwice(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.NewSession()
 	s := a.Manager().ActiveSession()
 	s.Draft = "half a thought"
@@ -139,7 +139,7 @@ func TestClosingASessionWithADraftAsksTwice(t *testing.T) {
 }
 
 func TestCloseConfirmationBelongsToOneTab(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	first := a.Manager().ActiveSession()
 	a.SetDraft("first draft")
 	a.NewSession()
@@ -153,7 +153,7 @@ func TestCloseConfirmationBelongsToOneTab(t *testing.T) {
 }
 
 func TestRefusedSlashCloseKeepsDraft(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.SetDraft("keep this draft")
 	a.RunSlash("/close")
 	a.RunSlash("/close") // the last tab cannot close, even after confirmation
@@ -164,7 +164,7 @@ func TestRefusedSlashCloseKeepsDraft(t *testing.T) {
 
 // Typing after a refused close means the operator changed their mind.
 func TestTypingAfterARefusedCloseDisarmsIt(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.NewSession()
 	s := a.Manager().ActiveSession()
 	s.Draft = "half a thought"
@@ -181,7 +181,7 @@ func TestTypingAfterARefusedCloseDisarmsIt(t *testing.T) {
 // Shipping every session's rows made each poll heavy enough to make the app
 // feel laggy, and the tab switch with it.
 func TestSnapshotCarriesOnlyTheActiveTranscript(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.NewSession()
 	second := a.Manager().ActiveSession().ID
 	first := a.Manager().ActiveSession()
@@ -204,7 +204,7 @@ func TestSnapshotCarriesOnlyTheActiveTranscript(t *testing.T) {
 
 // A tab can be renamed, and the name is what the tab strip shows.
 func TestRenameSession(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	a.RenameSession(s.ID, "  the exporter  ")
 	if s.Title != "the exporter" {
@@ -221,7 +221,7 @@ func TestRenameSession(t *testing.T) {
 // window only needs enough to recognise it, and the poll carries this text
 // four times a second.
 func TestToolOutputIsClippedInTheTranscript(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	huge := strings.Repeat("x", MaxTranscriptToolText*3)
 	a.ApplyEvent(Event{Kind: EvToolOutput, SessionID: s.ID, Tool: "read_file", Text: huge})
@@ -250,7 +250,7 @@ func TestClippedToolOutputKeepsTheModelInformed(t *testing.T) {
 // /tools says what the model may call, so the operator does not have to
 // guess from a transcript.
 func TestToolsCommandListsTheTools(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	a.RunSlash("/tools")
 
 	s := a.Manager().ActiveSession()

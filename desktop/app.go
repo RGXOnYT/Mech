@@ -38,6 +38,10 @@ type App struct {
 	// screen, so leaving it can put the window back exactly.
 	restoreW int
 	restoreH int
+
+	// startupDir, when set from the command line (flag, positional arg,
+	// env, or a terminal launch's cwd), wins over the saved workspace.
+	startupDir string
 }
 
 // NewApp creates the backend before the window exists.
@@ -72,6 +76,13 @@ func (a *App) boot() {
 	}
 	saved := mech.LoadSettings()
 	dir := mech.StartupWorkspace(fallback)
+	if a.startupDir != "" {
+		// Launched at a place (`mech <dir>`, -workspace, MECH_WORKSPACE, or
+		// from a terminal in that folder): open there and remember it.
+		dir = a.startupDir
+		_ = mech.SaveWorkspace(dir)
+		saved.Workspace = dir
+	}
 	ws, wsLabel := mech.OpenWorkspace(dir)
 	if ws == nil {
 		// The saved path vanished between launches. Fall back to the sandbox
@@ -95,6 +106,9 @@ func (a *App) boot() {
 	// The saved look, sound, compression and skills belong to the app before
 	// the first snapshot is served.
 	app.ApplySettings(saved)
+	// Last launch's fetched catalogs hydrate the picker instantly; the
+	// prefetch below refreshes them in the background.
+	app.ApplyModelCache(mech.LoadModelCache())
 	// Restore the effort last chosen alongside the saved provider/model.
 	if e, ok := mech.EffortByID(saved.Effort); ok {
 		app.SetEffortLevel(e)
@@ -109,10 +123,25 @@ func (a *App) boot() {
 	a.app = app
 	a.host = mech.NewHost(app, rt)
 	go a.host.Pump(a.done)
+	// Prefetch every connected provider's model catalog now, in the
+	// background, so the picker opens on the real list instead of the
+	// built-in fallback while a fetch is still in flight. Each fetch is a
+	// network call that can take seconds, so none of them may hold up boot.
+	for _, c := range app.BootCommands() {
+		go a.host.Run(c)
+	}
 }
 
 // shutdown stops the runtime pump and keeps the workbench as it was left.
 func (a *App) shutdown(ctx context.Context) {
+	if a.ctx != nil {
+		if w, h := wruntime.WindowGetSize(a.ctx); w > 0 && h > 0 {
+			_ = mech.UpdateSettings(func(s *mech.Settings) {
+				s.WindowWidth = w
+				s.WindowHeight = h
+			})
+		}
+	}
 	select {
 	case <-a.done:
 	default:
@@ -338,6 +367,7 @@ func (a *App) act(req actReq) mech.Snapshot {
 		return mech.EmptySnapshot()
 	}
 	var cmds []mech.Command
+	var quit bool
 	a.host.Do(func() {
 		app := a.app
 		switch req.Op {
@@ -478,6 +508,10 @@ func (a *App) act(req actReq) mech.Snapshot {
 			if err := app.RemoveSkill(req.Value); err != nil {
 				app.SetStatus("Skill: " + err.Error())
 			}
+		case "bundle-install":
+			if _, err := app.ApplyBundle(req.Value); err != nil {
+				app.SetStatus("Bundle: " + err.Error())
+			}
 		case "fullscreen":
 			a.toggleFullscreen()
 		case "minimise":
@@ -485,11 +519,18 @@ func (a *App) act(req actReq) mech.Snapshot {
 		case "maximise":
 			a.toggleMaximise()
 		case "quit":
-			a.quit()
+			/* Not a.quit() here: this switch runs under the host lock, and
+			   Wails' Quit drives OnShutdown, whose first move is host.Do —
+			   a self-deadlock that left the window open forever. */
+			quit = true
 		}
 	})
 	for _, c := range cmds {
 		a.host.Run(c)
+	}
+	if quit {
+		go a.quit()
+		return mech.EmptySnapshot()
 	}
 	return a.state()
 }

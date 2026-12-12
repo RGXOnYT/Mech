@@ -17,6 +17,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
+
+	"mech"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -29,9 +33,11 @@ var assets embed.FS
 func main() {
 	headless := flag.Bool("headless", false, "serve the UI over HTTP instead of opening a window")
 	addr := flag.String("addr", "127.0.0.1:8749", "address for the headless server")
+	workspaceFlag := flag.String("workspace", "", "workspace folder to open (default: saved workspace, or the current directory when launched from a terminal)")
 	flag.Parse()
 
 	app := NewApp()
+	app.startupDir = startupWorkspaceDir(*workspaceFlag, flag.Arg(0))
 	if *headless {
 		if err := serve(app, *addr); err != nil {
 			fmt.Fprintln(os.Stderr, "mech:", err)
@@ -40,10 +46,15 @@ func main() {
 		return
 	}
 
+	width, height := 1440, 900
+	if saved := mech.LoadSettings(); saved.WindowWidth >= 420 && saved.WindowHeight >= 360 {
+		width, height = saved.WindowWidth, saved.WindowHeight
+	}
+
 	err := wails.Run(&options.App{
 		Title:  "MechGo",
-		Width:  1440,
-		Height: 900,
+		Width:  width,
+		Height: height,
 		// The window is the design's own frame: the macOS-style titlebar in
 		// the page, with working traffic lights. The native Windows title bar
 		// would sit above it and read as a second, wrong window.
@@ -86,4 +97,42 @@ func serve(app *App, addr string) error {
 	app.startup(nil)
 	fmt.Println("mech gui:", "http://"+ln.Addr().String())
 	return http.Serve(ln, mux)
+}
+
+// startupWorkspaceDir resolves where this launch opens its workspace:
+// -workspace flag, then a positional path argument, then MECH_WORKSPACE,
+// then the current directory when launched from a terminal — so typing
+// `mech` inside a project opens that project, the CLI-coding-agent way.
+// Empty means boot falls back to the saved workspace, then the default.
+func startupWorkspaceDir(flagVal, positional string) string {
+	for _, c := range []string{flagVal, positional, os.Getenv("MECH_WORKSPACE")} {
+		if strings.TrimSpace(c) != "" {
+			if abs, err := filepath.Abs(c); err == nil {
+				return abs
+			}
+			return c
+		}
+	}
+	if launchedFromTerminal() {
+		if cwd, err := os.Getwd(); err == nil && usableWorkspaceDir(cwd) {
+			return cwd
+		}
+	}
+	return ""
+}
+
+// usableWorkspaceDir rejects the meaningless cwds a terminal launch can
+// inherit (System32 and friends) — those mean "no opinion", not a project.
+func usableWorkspaceDir(dir string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	clean := strings.ToLower(filepath.Clean(dir))
+	if root := strings.ToLower(filepath.Clean(os.Getenv("SystemRoot"))); root != "" {
+		if clean == root || strings.HasPrefix(clean, root+string(filepath.Separator)) {
+			return false
+		}
+	}
+	return true
 }

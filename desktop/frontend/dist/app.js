@@ -172,6 +172,10 @@
     fallbackCopy(text);
   }
   function fallbackCopy(text) {
+    /* Remember the operator's highlight: selecting the temp textarea would
+       otherwise replace (and then lose) the text they just selected. */
+    var winSel = window.getSelection();
+    var savedRange = (winSel && winSel.rangeCount) ? winSel.getRangeAt(0).cloneRange() : null;
     var ta = el('textarea');
     ta.value = text;
     ta.setAttribute('readonly', '');
@@ -183,6 +187,10 @@
     var ok = false;
     try { ok = document.execCommand('copy'); } catch (e) {}
     document.body.removeChild(ta);
+    if (savedRange && winSel) {
+      winSel.removeAllRanges();
+      winSel.addRange(savedRange);
+    }
     notify(ok ? 'Copied' : 'Could not copy');
   }
 
@@ -251,7 +259,7 @@
   var HELP = [
     ['Enter', 'send the prompt'],
     ['Ctrl+J / Shift+Enter', 'newline in the composer'],
-    ['/', 'open the command palette'],
+    ['/', 'slash commands, with autocomplete in the composer'],
     ['Ctrl+K', 'model, provider and effort'],
     ['Ctrl+F', 'search the transcript'],
     ['Ctrl+L', 'slash commands'],
@@ -266,7 +274,7 @@
     ['Ctrl+N', 'deny, or the next session'],
     ['Ctrl+P', 'previous session'],
     ['Ctrl+U', 'clear the composer'],
-    ['Ctrl+C', 'stop the run'],
+    ['Ctrl+C', 'copy highlighted text; stop run when nothing is highlighted'],
     ['Ctrl+M', 'mute the background music'],
     ['F11', 'toggle full screen'],
     ['Esc', 'stop / close a dialog']
@@ -281,15 +289,21 @@
     connect:   function () { openOverlay('picker'); },
     workspace: function () { openOverlay('workspace'); },
     speedtest: function () { openOverlay('speed'); },
-    quit:      function () { act('quit'); }
+    quit:      function () { act('quit'); },
+    bundles:   function () { openOverlay('bundles'); }
   };
 
   /* ── state (all of it derived from the snapshot) ───────────────────── */
 
   var S = null;                    /* the last snapshot from the app */
-  var overlay = null;              /* picker|palette|help|search|key|workspace|policy|question|rename|confirm */
+  var overlay = null;              /* picker|help|search|key|workspace|policy|question|rename|confirm */
   var picker = { section: 0, p: 0, e: 1, filter: '' };
-  var paletteIdx = 0;
+  var slashItems = [];
+  var slashIdx = 0;
+  var slashDismissedFor = null;
+  var modelsByProvider = {};
+  var slashCycle = null;          /* {items, idx} Tab cycles through */
+  var slashLastCompleted = null;  /* composer text the last completion set */
   var searchQ = '';
   var searchIdx = 0;
   var expanded = {};               /* transcript index -> true */
@@ -541,17 +555,57 @@
   /* A run that ends while the window is unfocused used to finish silently.
      The toast is the detail; the dot in the titlebar is what is visible when
      the window is behind another one. */
+  var finishAudioCtx = null;
+
+  /* Two soft sine notes when a response lands. Created lazily (autoplay
+     policy); a suspended context just stays silent rather than erroring. */
+  function playFinishChime() {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!finishAudioCtx) finishAudioCtx = new AC();
+      var ctx = finishAudioCtx;
+      if (ctx.state === 'suspended') ctx.resume();
+      var t0 = ctx.currentTime;
+      [[660, 0], [880, 0.13]].forEach(function (pair) {
+        var osc = ctx.createOscillator(), g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = pair[0];
+        g.gain.setValueAtTime(0.0001, t0 + pair[1]);
+        g.gain.exponentialRampToValueAtTime(0.12, t0 + pair[1] + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + pair[1] + 0.22);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(t0 + pair[1]);
+        osc.stop(t0 + pair[1] + 0.25);
+      });
+    } catch (e) {}
+  }
+
+  function notifyOS(body) {
+    try {
+      if (window.Notification && Notification.permission === 'granted') {
+        new Notification('Mech', { body: body });
+      }
+    } catch (e) {}
+  }
+
   function watchRuns() {
     if (!S) return;
     (S.sessions || []).forEach(function (s) {
       var prev = seenStatus[s.id];
       var done = s.status === 'Complete' || s.status === 'Failed';
       var busy = prev === 'Running' || prev === 'Needs input';
-      if (busy && done && !document.hasFocus()) {
-        notify(s.title + (s.status === 'Failed' ? ' failed' : ' finished'));
-        var dot = $('#runDot');
-        if (dot) dot.hidden = false;
-        document.title = '● MechGo';
+      if (busy && done) {
+        var label = s.title + (s.status === 'Failed' ? ' failed' : ' finished');
+        if (!document.hasFocus()) {
+          notify(label);
+          notifyOS(label);
+          var dot = $('#runDot');
+          if (dot) dot.hidden = false;
+          document.title = '● MechGo';
+        }
+        if (settingsOf().finishSound !== false) playFinishChime();
       }
       seenStatus[s.id] = s.status;
     });
@@ -564,6 +618,9 @@
   }
 
   function renderAll() {
+    /* Catalogs arrive only in the snapshot right after one changed; keep
+       the last set for /model completion between polls. */
+    if (S && S.modelsByProvider) modelsByProvider = S.modelsByProvider;
     watchRuns();
     renderBar();
     renderMode();
@@ -612,6 +669,62 @@
     root.style.setProperty('--accent-edge', 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',.34)');
   }
 
+  /* ── seasonal pixel themes ───────────────────────────────────────────
+     The date picks the season (northern meteorological seasons), with
+     Christmas owning Dec 24–27 outright: winter is December outside those
+     days plus January and February; spring is Mar–May, summer Jun–Aug,
+     autumn Sep–Nov. Settings can turn the whole thing off (on by default,
+     persisted in Go) or force one season for a preview. While a season is
+     active it also drives the accent — the operator's own colour is paused,
+     not overwritten, and returns the moment seasonal themes go off.
+     ?season=spring (or =off) previews a season for screenshots without
+     touching saved settings. */
+  var SEASONS = {
+    winter:    { label: 'Winter',          accent: '#7dd3fc' },
+    christmas: { label: 'Christmas',       accent: '#ff6b6b' },
+    spring:    { label: 'Spring — sakura', accent: '#ff8fb3' },
+    summer:    { label: 'Summer',          accent: '#fbbf24' },
+    autumn:    { label: 'Autumn',          accent: '#fb923c' }
+  };
+
+  function seasonForDate(d) {
+    var m = d.getMonth() + 1, day = d.getDate();
+    if (m === 12 && day >= 24 && day <= 27) return 'christmas';
+    if (m === 12 || m === 1 || m === 2) return 'winter';
+    if (m >= 3 && m <= 5) return 'spring';
+    if (m >= 6 && m <= 8) return 'summer';
+    return 'autumn';
+  }
+
+  function seasonFromURL() {
+    try {
+      var v = (new URLSearchParams(location.search).get('season') || '').toLowerCase();
+      if (v === 'off' || v === 'none') return 'off';
+      return SEASONS[v] ? v : '';
+    } catch (e) { return ''; }
+  }
+
+  function resolveSeason(st) {
+    var fromURL = seasonFromURL();
+    if (fromURL === 'off') return '';
+    if (fromURL) return fromURL;
+    if (st && st.seasonalThemes === false) return '';
+    var o = (st && st.seasonOverride) || 'auto';
+    if (SEASONS[o]) return o;
+    return seasonForDate(new Date());
+  }
+
+  function darken(hex, amount) {
+    var rgb = hexToRgb(hex);
+    if (!rgb) return hex;
+    return '#' + [rgb.r, rgb.g, rgb.b].map(function (n) {
+      return ('0' + mix(n, 0, amount).toString(16)).slice(-2);
+    }).join('');
+  }
+
+  var appliedSeason = null;
+  var skillsBuiltinsOpen = false; /* Settings → Skills: built-ins stay bundled until asked for */
+
   function renderTheme() {
     var st = settingsOf();
     var theme = st.theme || 'dark';
@@ -620,7 +733,18 @@
       light = window.matchMedia('(prefers-color-scheme: light)').matches;
     }
     document.documentElement.dataset.theme = light ? 'light' : 'dark';
-    applyAccent(/^#[0-9a-f]{6}$/i.test(st.accent || '') ? st.accent : '#22d3ee');
+    var season = resolveSeason(st);
+    document.documentElement.dataset.season = season;
+    var accentHex = /^#[0-9a-f]{6}$/i.test(st.accent || '') ? st.accent : '#22d3ee';
+    if (season) {
+      accentHex = SEASONS[season].accent;
+      if (light) accentHex = darken(accentHex, .28); /* bright lamp, white room */
+    }
+    applyAccent(accentHex);
+    if (typeof seasonBg !== 'undefined' && seasonBg && season !== appliedSeason) {
+      appliedSeason = season;
+      seasonBg.setSeason(season);
+    }
     document.documentElement.style.setProperty('--composer-font', (st.fontSize || 13) + 'px');
     document.body.classList.toggle('compact', !!st.compact);
   }
@@ -634,7 +758,9 @@
 
   function setValue(id, value) {
     var n = $(id);
-    if (n && document.activeElement !== n) n.value = value;
+    /* :active covers a slider mid-drag, when focus may not have landed on
+       it yet — a poll must never fight the pointer for the thumb. */
+    if (n && document.activeElement !== n && !n.matches(':active')) n.value = value;
   }
   function setChecked(id, value) {
     var n = $(id);
@@ -656,9 +782,36 @@
     setValue('#setFont', st.fontSize || 13);
     setText('#setFontOut', (st.fontSize || 13) + 'px');
     setChecked('#setCompact', st.compact);
+    setChecked('#setFinishSound', st.finishSound !== false);
+    var seasonalOn = st.seasonalThemes !== false;
+    setChecked('#setSeasonal', seasonalOn);
+    var override = (st.seasonOverride && (st.seasonOverride === 'auto' || SEASONS[st.seasonOverride]))
+      ? st.seasonOverride : 'auto';
+    setValue('#setSeasonOverride', override);
+    var seasonNow = resolveSeason(st);
+    var seasonSel = $('#setSeasonOverride');
+    if (seasonSel) seasonSel.disabled = !seasonalOn;
+    var accentIn = $('#setAccent'), accentHexIn = $('#setAccentHex');
+    if (accentIn) accentIn.disabled = !!seasonNow;
+    if (accentHexIn) accentHexIn.disabled = !!seasonNow;
+    var seasonNote = $('#setSeasonNote');
+    if (seasonNote) {
+      var fromURL = seasonFromURL();
+      if (fromURL === 'off') {
+        seasonNote.textContent = 'Seasonal art is off for this window (?season=off in the URL). Saved settings still apply.';
+      } else if (fromURL) {
+        seasonNote.textContent = 'Previewing ' + SEASONS[seasonNow].label + ' from the URL (?season=' + fromURL + '). Saved settings still apply.';
+      } else if (!seasonalOn) {
+        seasonNote.textContent = 'Seasonal pixel art is off. Turn it back on for winter snow, Christmas (Dec 24–27), sakura spring, summer and autumn leaves.';
+      } else if (override !== 'auto') {
+        seasonNote.textContent = 'Showing ' + SEASONS[seasonNow].label + ' (preview). Your accent colour is paused while a season is active — pick Auto to follow the date.';
+      } else {
+        seasonNote.textContent = 'Now showing: ' + SEASONS[seasonNow].label + '. Your accent colour is paused while a season is active; turn seasonal art off to use it.';
+      }
+    }
     setChecked('#setMusic', st.musicEnabled !== false);
-    setValue('#setVolume', typeof st.musicVolume === 'number' ? st.musicVolume : 30);
-    setText('#setVolumeOut', (typeof st.musicVolume === 'number' ? st.musicVolume : 30) + '%');
+    setValue('#setVolume', typeof st.musicVolume === 'number' ? st.musicVolume : 25);
+    setText('#setVolumeOut', (typeof st.musicVolume === 'number' ? st.musicVolume : 25) + '%');
     setChecked('#setMuffle', st.muffle !== false);
     setChecked('#setAutoCompress', st.autoCompress !== false);
     setValue('#setFloor', st.compressFloor || 10000);
@@ -666,12 +819,12 @@
     setValue('#setPctMid', st.compressPctMid || 8);
     setValue('#setSandbox', S.workspace || '');
     setText('#setSandboxNote', S.sandboxIsDefault
-      ? 'This is the default sandbox. ' + (S.defaultSandbox || '')
+      ? 'This is the default workspace. ' + (S.defaultSandbox || '')
       : 'Default: ' + (S.defaultSandbox || '—'));
 
     var skills = S.skills || [];
     var active = S.activeSkill || 'build';
-    setHTML($('#setSkillList'), skills.map(function (sk) {
+    function skillRow(sk) {
       var custom = !sk.builtin;
       return '<li data-skill-use="' + esc(sk.id) + '" class="' + (sk.id === active ? 'is-active' : '') + '">' +
         '<span><span class="skill-name">' + esc(sk.name) + '</span> ' +
@@ -680,24 +833,71 @@
           '<span class="skill-tag">' + (custom ? 'custom' : 'built-in') + '</span>' +
           (custom ? '<button class="btn btn--small btn--danger" type="button" data-skill-remove="' + esc(sk.id) + '">Remove</button>' : '') +
         '</span></li>';
-    }).join(''));
+    }
+    /* The eleven built-ins are bundled behind one dropdown button; the
+       operator's own skills stay listed. Open state survives re-renders
+       via skillsBuiltinsOpen, not just the DOM. */
+    var builtins = skills.filter(function (sk) { return sk.builtin; });
+    var customs = skills.filter(function (sk) { return !sk.builtin; });
+    setHTML($('#setSkillList'),
+      '<div class="skill-group">' +
+        '<button type="button" class="skill-group__head" id="skillBuiltinToggle" aria-expanded="' + skillsBuiltinsOpen + '">' +
+          '<span>Built-in skills</span><span class="skill-group__count">' + builtins.length + '</span>' +
+          '<svg class="ic ic--sm skill-group__chev" aria-hidden="true"><use href="#i-chev"/></svg>' +
+        '</button>' +
+        '<ul class="skill-list" id="skillBuiltinList"' + (skillsBuiltinsOpen ? '' : ' hidden') + '>' +
+          builtins.map(skillRow).join('') +
+        '</ul>' +
+      '</div>' +
+      (customs.length ? '<ul class="skill-list">' + customs.map(skillRow).join('') + '</ul>' : ''));
 
-    $$('#setSkillList [data-skill-use]').forEach(function (li) {
-      li.addEventListener('click', function (ev) {
-        if (ev.target.closest('[data-skill-remove]')) return;
-        act('skill', li.dataset.skillUse);
-      });
-    });
-    $$('#setSkillList [data-skill-remove]').forEach(function (b) {
-      b.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        act('skill-remove', b.dataset.skillRemove);
-      });
-    });
+    var builtinToggle = $('#skillBuiltinToggle');
+    /* onclick, not addEventListener: renderSettings runs on every poll, and
+       the cached DOM node would accumulate one listener per poll — a click
+       then toggled an even number of times and appeared to do nothing. */
+    if (builtinToggle) builtinToggle.onclick = function () {
+      skillsBuiltinsOpen = !skillsBuiltinsOpen;
+      builtinToggle.setAttribute('aria-expanded', String(skillsBuiltinsOpen));
+      var list = $('#skillBuiltinList');
+      if (list) list.hidden = !skillsBuiltinsOpen;
+    };
+
+    /* Row clicks are delegated once in wire() — attaching per render here
+       piled a new listener on the cached nodes every 250ms poll. */
   }
 
   /* The skills picker. It lists every built-in and every skill the operator
      added, and applies the chosen one to the active session. */
+  /* Bundles panel: one card per installable set, Install applies it in
+     the backend (skills + MCP/plugin configs + hot reload) in one click. */
+  function renderBundles() {
+    if (overlay !== 'bundles' || !S) return;
+    var list = $('#bundlesList');
+    if (!list) return;
+    var bundles = S.bundles || [];
+    if (!bundles.length) {
+      list.innerHTML = '<p class="panel__p">No bundles ship with this build.</p>';
+      return;
+    }
+    list.innerHTML = bundles.map(function (b) {
+      var contents = [];
+      if (b.skills && b.skills.length) contents.push('Skills: ' + b.skills.join(', '));
+      if (b.mcpServers && b.mcpServers.length) contents.push('MCP servers: ' + b.mcpServers.join(', '));
+      if (b.plugins && b.plugins.length) contents.push('Plugins: ' + b.plugins.join(', '));
+      return '<section class="bundle-card">' +
+        '<div class="bundle-card__head"><h3>' + esc(b.name) + '</h3>' +
+          '<span class="skill-tag">' + (b.installed ? 'installed' : 'bundle') + '</span></div>' +
+        '<p class="panel__p">' + esc(b.description) + '</p>' +
+        (contents.length ? '<p class="mono-dim bundle-card__contents">' + esc(contents.join(' · ')) + '</p>' : '') +
+        (b.note ? '<p class="set-note bundle-card__note">' + esc(b.note) + '</p>' : '') +
+        '<div class="bundle-card__actions">' +
+          '<button type="button" class="btn btn--approve" data-bundle-install="' + esc(b.id) + '"' + (b.installed ? ' disabled' : '') + '>' +
+          (b.installed ? 'Installed' : 'Install bundle') + '</button>' +
+        '</div>' +
+        '</section>';
+    }).join('');
+  }
+
   function renderSkills() {
     if (overlay !== 'skills' || !S) return;
     var skills = S.skills || [];
@@ -713,16 +913,8 @@
           '<span class="skill-tag">' + (custom ? 'custom' : 'built-in') + '</span>' +
         '</span></li>';
     }).join(''));
-    $$('#skillPicker [data-skill-use]').forEach(function (li) {
-      function use() {
-        act('skill', li.dataset.skillUse);
-        closeOverlay();
-      }
-      li.addEventListener('click', use);
-      li.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); use(); }
-      });
-    });
+    /* Row clicks/keys are delegated once in wire(), same pile-up fix as
+       the settings skill rows. */
   }
 
   var setupStep = 0;
@@ -735,12 +927,12 @@
     if (setupStep === 0) {
       body.innerHTML = '<div class="setup-step">' +
         '<h3>Welcome to Mech</h3>' +
-        '<p>Mech is a coding workbench with a sandbox, an approval gate before every tool call, and one conversation per session. This takes a moment.</p>' +
-        '<p>The tools work inside one folder. The default sandbox is:</p>' +
-        '<p class="setup-path">' + esc(S.defaultSandbox || '~/Mech/Sandbox') + '</p>' +
+        '<p>Mech is a coding workbench with a sandboxed workspace, an approval gate before every tool call, and one conversation per session. This takes a moment.</p>' +
+        '<p>The tools work inside one folder. The default workspace is:</p>' +
+        '<p class="setup-path">' + esc(S.defaultSandbox || '%TEMP%\\mech-sandbox') + '</p>' +
         '<p>' + (S.sandboxIsDefault ? 'The app is already pointed at it.' : 'The app is currently pointed at <b>' + esc(S.workspace || '—') + '</b>.') + '</p>' +
         '<div class="setup-choices">' +
-          '<button class="btn btn--small" id="setupUseDefault" type="button">Use the default sandbox</button>' +
+          '<button class="btn btn--small" id="setupUseDefault" type="button">Use the default workspace</button>' +
           '<button class="btn btn--small" id="setupPickFolder" type="button">Choose a folder…</button>' +
         '</div></div>';
       $('#setupUseDefault').addEventListener('click', function () { act('workspace-default'); });
@@ -882,10 +1074,10 @@
     setText('#speedDown', r && r.tokPerSec ? r.tokPerSec + ' tok/s' : '—');
     setText('#speedUp', r && r.uploadTokPerSec ? r.uploadTokPerSec + ' tok/s' : '—');
     if (r && r.label) {
-      setText('#speedLabel', r.label + (r.simulated ? ' · SIMULATED' : '') +
+      setText('#speedLabel', r.label +
         (r.outTokens ? ' · ' + r.outTokens + ' tokens out' : ''));
     }
-    if (!r && S.status) setText('#speedLabel', S.status);
+    if (!r && S.status && /speed/i.test(S.status)) setText('#speedLabel', S.status);
     var go = $('#speedGo');
     if (go) {
       go.disabled = !!(r && r.running);
@@ -1151,8 +1343,7 @@
     if (e.kind === 'assistant') {
       return '<div class="row row--agent" data-i="' + i + '"' + at + '>' +
         '<div class="gutter"><span class="gutter__role">MACH-' + (sessionIndex() + 1) + '</span></div>' +
-        '<div class="body"><div class="agent-head"><span class="tag ' +
-          (e.simulated ? 'sim">SIMULATED' : 'live">LIVE') + '</span>' +
+        '<div class="body"><div class="agent-head"><span class="tag live">LIVE</span>' +
           '<button type="button" class="copy-btn" data-copy="msg" data-i="' + i + '"' +
             ' title="Copy this message">Copy</button></div>' +
           '<div class="prose">' + mdBlocks(e.text, q) + '</div></div></div>';
@@ -1185,7 +1376,7 @@
     return '<div class="empty">' +
       '<div class="empty__glyph">' + icon('i-terminal') + '</div>' +
       '<h3>Nothing in this session yet</h3>' +
-      '<p>Describe the change, or type <code>/</code> for commands. Mech reads and writes only inside the sandbox, and every tool call waits for approval.</p>' +
+      '<p>Describe the change, or type <code>/</code> for commands. Mech reads and writes only inside the workspace, and every tool call waits for approval.</p>' +
       '<div class="empty__keys">' +
         '<span><kbd>Enter</kbd> send</span>' +
         '<span><kbd>/</kbd> commands</span>' +
@@ -1243,7 +1434,7 @@
     var send = $('#send');
     send.classList.toggle('is-stop', running);
     $('#sendLabel').textContent = running ? 'Stop' : 'Send';
-    send.title = running ? 'Stop the run (Ctrl+C)' : 'Send (Enter)';
+    send.title = running ? 'Stop the run (Esc)' : 'Send (Enter)';
     var use = send.querySelector('use');
     if (use) use.setAttribute('href', running ? '#i-stop' : '#i-send');
     inp.style.height = 'auto';
@@ -1271,8 +1462,8 @@
   /* ── overlays ──────────────────────────────────────────────────────── */
 
   var OVERLAYS = {
-    picker: '#ovPicker', palette: '#ovPalette', help: '#ovHelp', search: '#ovSearch',
-    key: '#ovKey', workspace: '#ovWorkspace', policy: '#ovPolicy', question: '#ovQuestion',
+    picker: '#ovPicker', help: '#ovHelp', search: '#ovSearch',
+    key: '#ovKey', workspace: '#ovWorkspace', policy: '#ovPolicy', question: '#ovQuestion', bundles: '#ovBundles',
     rename: '#ovRename', confirm: '#ovConfirm', settings: '#ovSettings', skills: '#ovSkills',
     setup: '#ovSetup', sessions: '#ovSessions', speed: '#ovSpeed'
   };
@@ -1294,7 +1485,6 @@
       picker.filter = '';
       picker.section = 0;
     }
-    if (name === 'palette') { paletteIdx = 0; $('#paletteInput').value = ''; }
     if (name === 'search') { searchQ = ''; searchIdx = 0; $('#searchInput').value = ''; }
     if (name === 'workspace') $('#wsPath').value = S.workspace || '';
     if (name === 'settings') renderSettings();
@@ -1338,7 +1528,6 @@
       node.setAttribute('aria-hidden', overlay === name ? 'false' : 'true');
     });
     if (overlay === 'picker') renderPicker();
-    if (overlay === 'palette') renderPalette();
     if (overlay === 'help') renderHelp();
     if (overlay === 'search') renderSearch();
     if (overlay === 'key') renderKey();
@@ -1346,19 +1535,20 @@
     if (overlay === 'question') renderQuestionOverlay();
     if (overlay === 'settings') renderSettings();
     if (overlay === 'skills') renderSkills();
+    if (overlay === 'bundles') renderBundles();
     if (overlay === 'setup') renderSetup();
     if (overlay === 'sessions') renderSessions();
     if (overlay === 'speed') renderSpeed();
     if (overlay === 'confirm') {
       var clearing = confirm && confirm.type === 'clear';
-      setText('#confirmTitle', clearing ? 'Clear the sandbox' : 'Close session');
+      setText('#confirmTitle', clearing ? 'Clear the workspace' : 'Close session');
       setText('#confirmText', clearing
-        ? 'Remove every file and folder inside the sandbox? The sandbox itself stays open.'
+        ? 'Remove every file and folder inside the workspace? The workspace itself stays open.'
         : 'Close this session? Its transcript and unsent draft are discarded.');
       setText('#confirmNote', clearing
-        ? 'This cannot be undone. Files outside the sandbox are untouched.'
+        ? 'This cannot be undone. Files outside the workspace are untouched.'
         : 'This cannot be undone.');
-      setText('#confirmYes', clearing ? 'Clear sandbox' : 'Close session');
+      setText('#confirmYes', clearing ? 'Clear workspace' : 'Close session');
     }
     sky.freeze(!!overlay);
   }
@@ -1384,11 +1574,22 @@
 
     var provHTML = provs.map(function (p, i) {
       var k = p.hasKey || p.id === 'ollama';
+      /* How the catalog last landed matters more than key presence: a
+         failed fetch means the model list on screen is the built-in
+         fallback, and the row says so (full error in the title). */
+      var sub, cls = '', title = '';
+      if (p.fetchErr) {
+        sub = 'fetch failed'; cls = ' warn'; title = p.fetchErr;
+      } else if (!k) {
+        sub = 'no key'; cls = ' warn';
+      } else {
+        sub = (p.id === 'ollama' ? 'local' : 'key') + (p.fetchAt ? ' · ' + p.fetchAt : '');
+        if (p.fetchAt) title = 'catalog fetched ' + p.fetchAt;
+      }
       return '<li class="pick-item' + (i === picker.p ? ' is-sel' : '') + '" data-p="' + i + '"' +
-        ' data-provider="' + esc(p.id) + '">' +
+        ' data-provider="' + esc(p.id) + '"' + (title ? ' title="' + esc(title) + '"' : '') + '>' +
         '<span>' + esc(p.label) + '</span>' +
-        '<span class="pick-sub' + (k ? '' : ' warn') + '">' +
-          (k ? (p.id === 'ollama' ? 'local' : 'key') : 'no key') + '</span></li>';
+        '<span class="pick-sub' + cls + '">' + esc(sub) + '</span></li>';
     }).join('');
     var modelHTML = models.length
       ? models.map(function (m) {
@@ -1559,25 +1760,167 @@
     act('resume-saved', row.id || '', row.index);
   }
 
-  function paletteMatches() {
-    var f = ($('#paletteInput').value || '').toLowerCase();
-    return (S.commands || []).filter(function (c) {
-      return !f || c.name.indexOf(f) !== -1 || c.hint.toLowerCase().indexOf(f) !== -1;
+  /* ── slash autocomplete ──────────────────────────────────────────────
+     Typing / in the composer filters an inline listbox anchored to the
+     composer — the Minecraft-chat pattern every other harness uses. The
+     composer keeps focus; Tab completes, ↑/↓ choose, Enter completes a
+     partial command or runs a complete one, Esc dismisses. After the
+     command name, fixed-vocabulary arguments complete the same way. */
+
+  var SLASH_TAKES_ARGS = {
+    connect: 1, keys: 1, model: 1, effort: 1, mode: 1, goal: 1, style: 1,
+    workspace: 1, theme: 1, layout: 1, font: 1, budget: 1, autonomy: 1,
+    profile: 1, templates: 1, notes: 1, compare: 1, pin: 1, resume: 1,
+    rename: 1, export: 1
+  };
+
+  function slashProviderOptions() {
+    return (S && S.providers || []).map(function (p) {
+      return { value: p.id, hint: p.label + (p.hasKey ? ' · key saved' : ' · no key yet') };
     });
   }
-  function renderPalette() {
-    var list = paletteMatches();
-    paletteIdx = clamp(paletteIdx, 0, Math.max(0, list.length - 1));
-    setHTML($('#paletteBody'), list.length
-      ? '<ul class="cmdlist">' + list.map(function (c, i) {
-          return '<li class="' + (i === paletteIdx ? 'is-sel' : '') + '" data-cmd="' + esc(c.name) + '">' +
-            '<span class="cmd">/' + esc(c.name) + '</span>' +
-            '<span class="desc">' + esc(c.hint) + '</span></li>';
-        }).join('') + '</ul>'
-      : '<p class="panel__note">No command matches.</p>');
-    $$('#paletteBody [data-cmd]').forEach(function (li) {
-      li.addEventListener('click', function () { runCommand(li.dataset.cmd); });
+  function slashModelOptions(provider) {
+    /* Every fetched catalog rides along (rev-gated snapshot field), so
+       /model <any connected provider> <Tab> completes real models, not
+       just the current provider's. */
+    var list = (modelsByProvider && modelsByProvider[provider]) || [];
+    if (!list.length && S && provider === S.provider) list = S.models || [];
+    if (!list.length && S && provider === S.pickerProvider) list = S.pickerModels || [];
+    return list.map(function (m) { return { value: m, hint: 'model' }; });
+  }
+  function slashArgOptions(name, argIdx, done) {
+    switch (name) {
+      case 'mode':
+        return ['plan', 'build', 'ask', 'review', 'research'].map(function (v) { return { value: v, hint: 'mode' }; });
+      case 'effort':
+      case 'autonomy':
+        return ['low', 'med', 'high'].map(function (v) { return { value: v, hint: 'effort level' }; });
+      case 'theme':
+        return ['dark', 'light', 'system'].map(function (v) { return { value: v, hint: 'theme' }; });
+      case 'layout':
+        return ['wide', 'focus', 'inspector'].map(function (v) { return { value: v, hint: 'layout' }; });
+      case 'connect':
+        return slashProviderOptions();
+      case 'keys':
+        if (argIdx === 0) return [{ value: 'forget', hint: 'remove a saved key', pad: 1 }];
+        if (argIdx === 1) return slashProviderOptions();
+        return [];
+      case 'model':
+        if (argIdx === 0) return slashProviderOptions().map(function (o) { o.pad = 1; return o; });
+        if (argIdx === 1) return slashModelOptions(done[0]);
+        return [];
+      default:
+        return [];
+    }
+  }
+
+  /* The completion for the token currently being typed, or [] when the
+     composer does not hold a slash command at the caret. */
+  function slashMatches() {
+    var input = $('#input');
+    var v = input.value || '';
+    if (!S || v.charAt(0) !== '/' || input.selectionStart !== v.length) return [];
+    if (slashDismissedFor === v) return [];
+    var sp = v.indexOf(' ');
+    if (sp < 0) {
+      var partial = v.slice(1).toLowerCase();
+      var cmds = S.commands || [];
+      var starts = [], contains = [];
+      cmds.forEach(function (c) {
+        if (c.name.indexOf(partial) === 0) starts.push(c);
+        else if (c.name.indexOf(partial) >= 0) contains.push(c);
+      });
+      return starts.concat(contains).map(function (c) {
+        return {
+          kind: 'name', value: c.name, label: '/' + c.name, hint: c.hint,
+          exact: partial === c.name,
+          text: '/' + c.name + (SLASH_TAKES_ARGS[c.name] ? ' ' : '')
+        };
+      });
+    }
+    var name = v.slice(1, sp).toLowerCase();
+    var rest = v.slice(sp + 1);
+    var endedSpace = v.charAt(v.length - 1) === ' ';
+    var words = rest.split(/\s+/).filter(function (w) { return w !== ''; });
+    var partialArg = endedSpace ? '' : (words.pop() || '');
+    var options = slashArgOptions(name, words.length, words);
+    var prefix = '/' + v.slice(1, sp) + ' ' + (words.length ? words.join(' ') + ' ' : '');
+    var p = partialArg.toLowerCase();
+    var a = [], b = [];
+    options.forEach(function (o) {
+      var item = {
+        kind: 'arg', value: o.value, label: o.value, hint: o.hint || '',
+        exact: p !== '' && p === o.value.toLowerCase(),
+        text: prefix + o.value + (o.pad ? ' ' : '')
+      };
+      if (o.value.toLowerCase().indexOf(p) === 0) a.push(item);
+      else if (o.value.toLowerCase().indexOf(p) >= 0) b.push(item);
     });
+    return a.concat(b);
+  }
+
+  function slashMenuOpen() {
+    var m = $('#slashMenu');
+    return !!m && !m.hidden;
+  }
+  function closeSlashMenu() {
+    var m = $('#slashMenu');
+    if (m) m.hidden = true;
+    slashItems = [];
+    slashCycle = null;
+    slashLastCompleted = null;
+  }
+  function renderSlashMenu() {
+    var m = $('#slashMenu');
+    if (!m) return;
+    if (!slashItems.length) { m.hidden = true; return; }
+    slashIdx = clamp(slashIdx, 0, slashItems.length - 1);
+    m.innerHTML = slashItems.map(function (it, i) {
+      return '<button type="button" class="slash-menu__row' + (i === slashIdx ? ' is-sel' : '') + '"' +
+        ' role="option" aria-selected="' + (i === slashIdx) + '" data-slash="' + i + '">' +
+        '<span class="cmd">' + esc(it.label) + '</span>' +
+        '<span class="desc">' + esc(it.hint) + '</span></button>';
+    }).join('') +
+      '<div class="slash-menu__foot">↑↓ choose · Tab complete · Enter run · Esc dismiss</div>';
+    m.hidden = false;
+    var sel = m.querySelector('.is-sel');
+    if (sel) sel.scrollIntoView({ block: 'nearest' });
+  }
+  function updateSlashMenu() {
+    slashItems = slashMatches();
+    slashIdx = 0;
+    renderSlashMenu();
+  }
+  function completeSlash(item) {
+    if (!item) return;
+    var input = $('#input');
+    input.value = item.text;
+    slashLastCompleted = item.text;
+    input.selectionStart = input.selectionEnd = item.text.length;
+    $('#count').textContent = input.value.length;
+    historyIdx = -1;
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = setTimeout(flushDraft, 350);
+    if (item.kind === 'name' && !SLASH_TAKES_ARGS[item.value]) {
+      /* Stay open on the completed command: Enter runs it, Tab cycles to
+         the next suggestion, Esc dismisses. The recomputed list is just
+         the exact match; cycling uses the remembered original list. */
+      updateSlashMenu();
+      return;
+    }
+    updateSlashMenu();
+  }
+  /* Focus the composer with a fresh / so the list is one keystroke away —
+     what Ctrl+L and a bare / outside the composer used to open a whole
+     dialog for. */
+  function openSlashAtComposer() {
+    closeOverlay();
+    var input = $('#input');
+    input.focus();
+    if (input.value === '') input.value = '/';
+    input.selectionStart = input.selectionEnd = input.value.length;
+    slashDismissedFor = null;
+    updateSlashMenu();
   }
 
   function renderHelp() {
@@ -1711,7 +2054,7 @@
     if (band) {
       band.hidden = false;
       $('#questionBanner').textContent = 'The agent is asking you something';
-      $('#questionBody').textContent = q.questions || '';
+      $('#questionBody').textContent = (q.header ? q.header + ': ' : '') + (q.questions || '');
     }
     if (q.callID !== lastQuestion) {
       lastQuestion = q.callID;
@@ -1720,14 +2063,33 @@
       openOverlay('question');
     }
   }
+  var questionSelected = [];
+  var questionSelectedFor = null;
   function renderQuestionOverlay() {
-    $('#questionText').textContent = S.question ? S.question.questions || '' : '';
+    var q = S.question;
+    $('#questionText').textContent = q ? ((q.header ? q.header + '\n' : '') + (q.questions || '')) : '';
+    if (q && q.callID !== questionSelectedFor) {
+      questionSelectedFor = q.callID;
+      questionSelected = [];
+    }
+    var box = $('#questionOptions');
+    if (!box) return;
+    var opts = (q && q.options) || [];
+    box.innerHTML = opts.map(function (o) {
+      var sel = questionSelected.indexOf(o.label) >= 0;
+      return '<button type="button" class="question-opt' + (sel ? ' is-sel' : '') + '" data-question-option="' + esc(o.label) + '">' +
+        '<span class="question-opt__label">' + esc(o.label) + '</span>' +
+        (o.description ? '<span class="question-opt__desc">' + esc(o.description) + '</span>' : '') +
+        '</button>';
+    }).join('');
   }
   function sendAnswer() {
     if (!S || !S.question) { closeOverlay(); return; }
-    var text = ($('#questionInput').value || '').trim();
-    if (!text) { $('#questionInput').focus(); return; }
-    act('answer', S.question.callID, 0, text);
+    var custom = ($('#questionInput').value || '').trim();
+    var parts = questionSelected.slice();
+    if (custom) parts.push(custom);
+    if (!parts.length) { $('#questionInput').focus(); return; }
+    act('answer', S.question.callID, 0, parts.join(', '));
     closeOverlay();
   }
 
@@ -1801,6 +2163,21 @@
 
   /* ── composer and commands ─────────────────────────────────────────── */
 
+  /* Ctrl+J inserts a newline at the cursor (the terminal habit the help
+     text always promised). Some engines report it as key '\n' instead of
+     'j'; both shapes are handled in onKey. */
+  function insertNewlineAtCursor(ta) {
+    ta.focus();
+    if (typeof ta.setRangeText === 'function' && typeof ta.selectionStart === 'number') {
+      ta.setRangeText('\n', ta.selectionStart, ta.selectionEnd, 'end');
+    } else {
+      var s = ta.selectionStart || ta.value.length;
+      ta.value = ta.value.slice(0, s) + '\n' + ta.value.slice(ta.selectionEnd || s);
+      ta.selectionStart = ta.selectionEnd = s + 1;
+    }
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
   function flushDraft() {
     if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
     var v = $('#input').value;
@@ -1826,6 +2203,7 @@
     }
     $('#count').textContent = input.value.length;
     input.setSelectionRange(input.value.length, input.value.length);
+    closeSlashMenu();
     flushDraft();
   }
 
@@ -1862,6 +2240,7 @@
     if (s && (s.status === 'Running' || s.status === 'Needs input')) { act('stop'); return; }
     rememberPrompt(text);
     clearRunNudge();
+    closeSlashMenu();
     inp.value = '';
     $('#count').textContent = '0';
     if (text.charAt(0) === '/') {
@@ -1886,8 +2265,9 @@
 
   /* ── background music ──────────────────────────────────────────────── */
 
-  var music = { node: null, want: true, volume: 0.3, muffle: true, ducked: false,
-    ctx: null, fA: null, fB: null, gain: null, graphTried: false };
+  var music = { node: null, want: true, volume: 0.25, muffle: true, ducked: false,
+    ctx: null, fA: null, fB: null, gain: null, graphTried: false,
+    pendingVolume: null, pendingAt: 0 };
   function musicLoad() {
     music.node = $('#bgm');
     var st = settingsOf();
@@ -1976,7 +2356,19 @@
     var st = settingsOf();
     if (!st) return;
     if (typeof st.musicEnabled === 'boolean') music.want = st.musicEnabled;
-    if (typeof st.musicVolume === 'number') music.volume = clamp(st.musicVolume, 0, 100) / 100;
+    if (typeof st.musicVolume === 'number') {
+      /* A drag in flight: the snapshot still holds the pre-drag value, and
+         adopting it here snapped the slider (and the saved value on
+         release) straight back to where it started. Keep the local one
+         until the saved value catches up or the drag ages out. */
+      var savedVol = Math.round(clamp(st.musicVolume, 0, 100));
+      if (music.pendingVolume != null && savedVol !== music.pendingVolume && Date.now() - music.pendingAt < 3000) {
+        /* keep pending */
+      } else {
+        music.volume = savedVol / 100;
+        if (savedVol === music.pendingVolume) music.pendingVolume = null;
+      }
+    }
     music.muffle = st.muffle !== false;
     if (music.want) musicPlay(); else if (music.node) music.node.pause();
     musicApplyVolume();
@@ -1991,6 +2383,12 @@
   }
   function musicSetVolume(pct, persist) {
     music.volume = clamp(pct, 0, 100) / 100;
+    if (!persist) {
+      music.pendingVolume = Math.round(clamp(pct, 0, 100));
+      music.pendingAt = Date.now();
+    } else {
+      music.pendingVolume = null;
+    }
     if (music.want) musicPlay();
     musicApplyVolume();
     musicPaint();
@@ -2176,6 +2574,9 @@
     function frame(now) {
       requestAnimationFrame(frame);
       if (document.hidden) return;
+      /* A seasonal pixel backdrop owns the glass while one is showing; the
+         cube would sit on top of the sakura. Clear once and stop drawing. */
+      if (document.documentElement.dataset.season) { last = now; return; }
       if (now - last < 42) return; /* ~24fps, quieter than the sky */
       var dt = Math.min(0.1, (now - last) / 1000 || 0.04);
       last = now;
@@ -2183,6 +2584,7 @@
       draw();
     }
     return {
+      clear: function () { if (ctx) ctx.clearRect(0, 0, w, h); },
       init: function () {
         if (!ctx) return;
         resize();
@@ -2193,6 +2595,630 @@
         });
         if (!reduce) requestAnimationFrame(frame);
       }
+    };
+  })();
+
+  /* ── seasonal pixel backdrop ─────────────────────────────────────────
+     Five 320×180 scenes drawn rectangle by rectangle and stretched over
+     the glass with image-rendering:pixelated. Static scenery is seeded, so
+     it never swims between frames; only the weather moves (snow, petals,
+     leaves, sea sparkle) plus each scene's one living detail — cabin
+     smoke, blinking tree lights, drifting clouds, birds. The frame clock
+     steps at ~9fps on purpose: real pixel art moved like that. */
+  var seasonBg = (function () {
+    var cv = $('#seasonBg');
+    var ctx = cv && cv.getContext('2d');
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var PW = 320, PH = 180;
+    var season = '', fx = null, t = 0, last = 0;
+
+    function rng(seed) {
+      return function () {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+    }
+    function rgbOf(hex) {
+      var n = parseInt(hex.slice(1), 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    function mixc(a, b, t) {
+      var A = rgbOf(a), B = rgbOf(b);
+      return 'rgb(' + Math.round(A[0] + (B[0] - A[0]) * t) + ',' +
+        Math.round(A[1] + (B[1] - A[1]) * t) + ',' +
+        Math.round(A[2] + (B[2] - A[2]) * t) + ')';
+    }
+    function R(x, y, w, h, c) {
+      ctx.fillStyle = c;
+      ctx.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+    }
+    function skyBand(top, mid, bot, hor) {
+      /* 2px bands: 3px steps read as hard stripes across the sky */
+      for (var y = 0; y < hor; y += 2) {
+        var tt = y / hor;
+        R(0, y, PW, 2, tt < .5 ? mixc(top, mid, tt * 2) : mixc(mid, bot, (tt - .5) * 2));
+      }
+    }
+    function disc(cx, cy, r, c) {
+      for (var dy = -r; dy <= r; dy++) {
+        var w = Math.floor(Math.sqrt(r * r - dy * dy));
+        R(cx - w, cy + dy, w * 2 + 1, 1, c);
+      }
+    }
+    function peak(cx, baseY, hw, hh, c) {
+      for (var row = 0; row < hh; row++) {
+        var w = Math.round(hw * (row / hh));
+        R(cx - w, baseY - hh + row, w * 2 + 1, 1, c);
+      }
+    }
+    function pine(x, groundY, h, dark, band) {
+      R(x - 2, groundY - 7, 4, 7, '#4a3226');
+      var tiers = 4;
+      for (var i = 0; i < tiers; i++) {
+        var tierTop = groundY - 7 - Math.round(h * (tiers - i) / tiers);
+        var tierBot = groundY - 7 - Math.round(h * (tiers - i - 1) / tiers);
+        var half = Math.round(6 + i * 5 + h * 0.10);
+        for (var y = tierTop; y < tierBot; y++) {
+          var tt = (y - tierTop) / Math.max(1, tierBot - tierTop);
+          var w = Math.round(half * (0.35 + 0.65 * tt));
+          R(x - w, y, w * 2 + 1, 1, ((y - tierTop) % 9 === 0) ? band : dark);
+        }
+      }
+    }
+    function speckles(n, y0, y1, colors, s) {
+      for (var i = 0; i < n; i++) {
+        R((i * 73 + 31) % PW, y0 + ((i * 37 + 11) % Math.max(1, y1 - y0)), s || 1, s || 1, colors[i % colors.length]);
+      }
+    }
+    function branch(x, y, dx, dy, len, c, w) {
+      /* step pixel by pixel along the vector, or the branch reads as
+         floating dots instead of a limb */
+      for (var i = 0; i <= len * 3; i++) R(x + dx * i, y + dy * i, w || 3, w || 3, c);
+    }
+
+    function buildFX(s) {
+      var seeds = { winter: 11, christmas: 11, spring: 23, summer: 37, autumn: 53 };
+      var r = rng((seeds[s] || 7) * 7919);
+      fx = { stars: [], parts: [], canopy: [], clouds: [], ornaments: [], crown: [] };
+      var i, c;
+      if (s === 'winter' || s === 'christmas') {
+        for (i = 0; i < 70; i++) fx.stars.push({ x: r() * PW, y: r() * 102, ph: r() * 6.28, s: r() < .15 ? 2 : 1 });
+        for (i = 0; i < 90; i++) fx.parts.push({ x: r() * PW, y: r() * PH, v: 7 + r() * 11, ph: r() * 6.28, s: r() < .3 ? 2 : 1, c: r() < .8 ? '#ffffff' : '#dbeafe' });
+      }
+      if (s === 'christmas') {
+        var pairs = [['#ff6b6b', '#7f2d2d'], ['#ffd166', '#8a6d1f'], ['#7bf1a8', '#2f6b45'], ['#8ecbff', '#2c4a6b']];
+        for (i = 0; i < 30; i++) {
+          var lay = i / 29, pair = pairs[Math.floor(r() * pairs.length)];
+          fx.ornaments.push({
+            x: 242 + (r() * 2 - 1) * (3 + lay * 17), y: 68 + lay * 80,
+            s: r() < .5 ? 2 : 3, c: pair[0], dim: pair[1], ph: r() * 6.28
+          });
+        }
+      }
+      if (s === 'spring') {
+        var pinks = ['#ff8fb3', '#ffb3c8', '#f77ca8', '#ffd9e4', '#ff6b9d'];
+        var clusters = [[84, 62, 44, 26, 95], [206, 86, 22, 13, 34]];
+        clusters.forEach(function (cl) {
+          for (var j = 0; j < cl[4]; j++) {
+            var a = r() * 6.283, rad = Math.sqrt(r()) * .92;
+            fx.canopy.push({
+              x: cl[0] + Math.cos(a) * rad * cl[2], y: cl[1] + Math.sin(a) * rad * cl[3],
+              s: 3 + Math.floor(r() * 4), c: pinks[Math.floor(r() * pinks.length)]
+            });
+          }
+        });
+        for (i = 0; i < 46; i++) fx.parts.push({ x: r() * PW, y: r() * PH, v: 9 + r() * 12, ph: r() * 6.28, s: r() < .4 ? 3 : 2, c: pinks[Math.floor(r() * pinks.length)] });
+      }
+      if (s === 'summer') {
+        for (i = 0; i < 4; i++) {
+          var bumps = [];
+          for (var j = 0; j < 4; j++) bumps.push({ dx: j * 15 + r() * 6, r: 6 + Math.floor(r() * 7) });
+          fx.clouds.push({ x: r() * (PW + 80), y: 42 + r() * 34, v: 3 + r() * 5, bumps: bumps, w: 52 });
+        }
+        for (i = 0; i < 42; i++) fx.parts.push({ x: r() * PW, y: 104 + r() * 30, ph: r() * 6.28, s: r() < .3 ? 2 : 1, c: r() < .7 ? '#ffffff' : '#fde047' });
+      }
+      if (s === 'autumn') {
+        var leafCols = ['#dc2626', '#ea580c', '#f59e0b', '#f97316', '#b91c1c'];
+        var shade = { '#dc2626': '#991b1b', '#ea580c': '#9a3412', '#f59e0b': '#b45309', '#f97316': '#c2410c', '#b91c1c': '#7f1d1d' };
+        var crownCols = ['#7c2d12', '#8a3412', '#9a3412', '#7f1d1d'];
+        [[54, 72, 27, 19], [152, 56, 38, 25], [258, 76, 29, 20]].forEach(function (cl) {
+          for (var j = 0; j < 115; j++) {
+            var a2 = r() * 6.283, rad2 = Math.sqrt(r()), cc = leafCols[Math.floor(r() * leafCols.length)];
+            fx.canopy.push({
+              x: cl[0] + Math.cos(a2) * rad2 * cl[2], y: cl[1] + Math.sin(a2) * rad2 * cl[3],
+              s: 3 + Math.floor(r() * 4), c: cc, dark: shade[cc]
+            });
+          }
+          /* scalloped crown mass: many small discs, so the tree edge is
+             foliage, not three perfect circles */
+          for (var k2 = 0; k2 < 26; k2++) {
+            var a3 = r() * 6.283, rad3 = Math.sqrt(r());
+            fx.crown.push({
+              x: cl[0] + Math.cos(a3) * rad3 * cl[2] * .92,
+              y: cl[1] + Math.sin(a3) * rad3 * cl[3] * .92,
+              r: 5 + Math.floor(r() * 5), c: crownCols[Math.floor(r() * crownCols.length)]
+            });
+          }
+        });
+        for (i = 0; i < 42; i++) {
+          c = leafCols[Math.floor(r() * leafCols.length)];
+          fx.parts.push({ x: r() * PW, y: r() * PH, v: 10 + r() * 12, ph: r() * 6.28, s: 3, c: c });
+        }
+      }
+    }
+
+    function drawParts(tt) {
+      if (!fx) return;
+      for (var i = 0; i < fx.parts.length; i++) {
+        var p = fx.parts[i];
+        if (season === 'summer') {
+          if (Math.sin(tt * 3 + p.ph) > -.3) {
+            ctx.globalAlpha = p.x < 62 ? .35 : 1;
+            R(p.x, p.y, p.s, p.s, p.c);
+            ctx.globalAlpha = 1;
+          }
+          continue;
+        }
+        var swayAmp = season === 'winter' || season === 'christmas' ? 2 : (season === 'spring' ? 4 : 5);
+        var y = (p.y + tt * p.v) % (PH + 4) - 2;
+        var x = p.x + Math.sin(tt * 1.3 + p.ph) * swayAmp;
+        /* keep weather out of the titlebar/status strips (scene y<11 and
+           y>173 sit under that chrome) and faint behind the sidebar, or
+           flakes/petals/leaves read as artifacts on the text */
+        if (y < 11 || y > 173) continue;
+        ctx.globalAlpha = x < 62 ? .35 : 1;
+        R(x, y, p.s, p.s, p.c);
+        if (season === 'autumn') R(x + (Math.sin(tt * 2 + p.ph) > 0 ? 2 : -1), y + 1, 1, 1, p.c);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    function winterScene(tt, xmas) {
+      skyBand('#040b1a', '#1b3a5c', '#6f9fc4', 126);
+      fx.stars.forEach(function (st) {
+        R(st.x, st.y, st.s, st.s, Math.sin(tt * 1.7 + st.ph) > .3 ? '#ffffff' : '#9db8d6');
+      });
+      disc(274, 32, 12, '#eef4fb');
+      disc(268, 28, 10, '#152c49');
+      [[26, 34, 30], [92, 46, 40], [164, 40, 28], [238, 50, 36], [304, 38, 26]].forEach(function (pk) {
+        peak(pk[0], 126, pk[1], pk[2], '#2b4c70');
+        peak(pk[0], 126 - pk[2] + 7, Math.round(pk[1] * .22), 7, '#e6f0fa');
+      });
+      R(0, 126, PW, 54, '#cfe0f2');
+      /* broken soft shadow dabs — long solid rects read as censor bars */
+      ctx.globalAlpha = .5;
+      for (var i = 0; i < 15; i++) R((i * 47) % PW, 134 + (i * 13) % 38, 6 + (i * 7) % 12, 2, '#a9c6e2');
+      ctx.globalAlpha = 1;
+      for (var j = 0; j < 24; j++) {
+        if (Math.sin(tt * 2 + j * 1.7) > .4) R((j * 61) % PW, 132 + (j * 17) % 42, 2, 1, '#ffffff');
+      }
+      pine(24, 178, 52, '#0d332b', '#dbeafe');
+      pine(302, 176, 44, '#0d332b', '#dbeafe');
+      pine(78, 176, 26, '#0d332b', '#dbeafe');
+      /* cabin, left of the tree but clear of the sidebar (which covers
+         roughly x<59 in scene space) */
+      R(86, 150, 46, 26, '#5b3a29');
+      peak(109, 150, 30, 12, '#33241a');
+      peak(109, 141, 14, 3, '#eef4fb');
+      R(98, 162, 8, 14, '#3a2417');
+      R(103, 168, 2, 2, '#fbbf24');
+      var winC = Math.sin(tt * .8) > 0 ? '#fbbf24' : '#f59e0b';
+      R(116, 156, 10, 8, winC);
+      R(120, 156, 2, 8, '#3a2417');
+      R(116, 159, 10, 2, '#3a2417');
+      R(122, 137, 6, 7, '#6b7280');
+      for (var k = 0; k < 3; k++) {
+        ctx.globalAlpha = .55 - k * .15;
+        R(125 + Math.sin(tt + k) * 2 + k * 2, 128 - ((tt * 6 + k * 7) % 18), 2, 2, k ? '#94a3b8' : '#cbd5e1');
+      }
+      ctx.globalAlpha = 1;
+      if (xmas) {
+        pine(216, 178, 88, '#0f4630', '#1a6b3c');
+        fx.ornaments.forEach(function (o) {
+          R(o.x, o.y, o.s, o.s, Math.sin(tt * 3 + o.ph) > 0 ? o.c : o.dim);
+        });
+        /* thin 4-point sparkle — the old thick plus read as a cross */
+        var starC = Math.sin(tt * 2.4) > -.2 ? '#ffd166' : '#f59e0b';
+        R(216, 71, 1, 13, starC);
+        R(210, 77, 13, 1, starC);
+        R(215, 76, 3, 3, starC);
+        R(213, 74, 1, 1, starC);
+        R(219, 74, 1, 1, starC);
+        R(213, 80, 1, 1, starC);
+        R(219, 80, 1, 1, starC);
+        gift(188, 164, 12, 10, '#dc2626', '#ffd166');
+        gift(204, 168, 9, 8, '#2563eb', '#fbbf24');
+        gift(236, 166, 10, 8, '#16a34a', '#f8fafc');
+      } else {
+        pine(250, 174, 30, '#0d332b', '#dbeafe');
+      }
+    }
+
+    function gift(x, y, w, h, c, rib) {
+      R(x, y, w, h, c);
+      R(x - 1, y - 2, w + 2, 3, c);
+      R(x + w / 2 - 1, y - 2, 2, h + 2, rib);
+      R(x + w / 2 - 3, y - 4, 3, 2, rib);
+      R(x + w / 2 + 1, y - 4, 3, 2, rib);
+    }
+
+    /* Christmas: not winter with a tree — a warm cabin interior. Plank
+       walls, a brick fireplace with flickering flames, stockings, garland,
+       a wreath, a log basket, and the decorated tree by the fire. The only
+       snow is outside the window, clipped to the pane. */
+    function christmasScene(tt) {
+      function swag(x1, y1, x2, y2, sag) {
+        for (var i = 0; i <= 28; i++) {
+          var s = i / 28;
+          var gx = x1 + (x2 - x1) * s;
+          var gy = y1 + (y2 - y1) * s + Math.sin(s * Math.PI) * sag;
+          R(gx, gy, 2, 2, Math.sin(tt * 3 + i * 1.3) > 0 ? '#4ade80' : '#166534');
+          if (i % 7 === 3) R(gx, gy + 2, 2, 2, '#ef4444');
+        }
+      }
+      function flame(cx, by, h, w, c, lean) {
+        for (var r2 = 0; r2 < h; r2++) {
+          var fw = Math.max(1, Math.round(w * (1 - r2 / h * 0.75)));
+          R(cx - fw / 2 + Math.round(lean * r2 / h), by - r2, fw, 1, c);
+        }
+      }
+
+      /* plank walls + floor + ceiling beam */
+      for (var px0 = 0; px0 < PW; px0 += 16) R(px0, 0, 15, 132, ((px0 / 16) % 2 === 0) ? '#6e4525' : '#7d4f2a');
+      R(0, 0, PW, 8, '#4a2e18');
+      R(0, 8, PW, 2, '#3a2413');
+      R(0, 126, PW, 6, '#4a2e18');
+      R(0, 132, PW, 48, '#4a2c17');
+      for (var fy = 140; fy < 180; fy += 10) R(0, fy, PW, 2, '#3a2110');
+
+      swag(96, 30, 214, 30, 14);
+      swag(214, 30, 306, 36, 10);
+
+      /* window: night outside, snow stays on the far side of the glass */
+      R(26, 26, 70, 62, '#3a2413');
+      for (var wy = 32; wy < 82; wy += 2) R(32, wy, 58, 2, mixc('#0b1a2e', '#2b5278', (wy - 32) / 50));
+      disc(76, 44, 6, '#eef4fb');
+      disc(73, 42, 5, '#1d3a5c');
+      peak(45, 76, 7, 12, '#0e2420');
+      R(32, 74, 58, 8, '#dbeafe');
+      fx.stars.forEach(function (st) {
+        if (st.x > 34 && st.x < 88 && st.y > 34 && st.y < 80)
+          R(st.x, st.y + 30, st.s, st.s, Math.sin(tt * 1.7 + st.ph) > .3 ? '#ffffff' : '#9db8d6');
+      });
+      fx.parts.forEach(function (p) {
+        var sy = (p.y + tt * p.v) % (PH + 4) - 2;
+        var sx = p.x + Math.sin(tt * 1.3 + p.ph) * 2;
+        if (sx > 34 && sx < 88 && sy > 34 && sy < 80) R(sx, sy - 2, p.s, p.s, p.c);
+      });
+      R(59, 32, 3, 50, '#3a2413');
+      R(32, 55, 58, 3, '#3a2413');
+      R(32, 32, 7, 2, '#e2edff');
+      R(83, 32, 7, 2, '#e2edff');
+      R(32, 80, 6, 2, '#e2edff');
+      R(84, 80, 6, 2, '#e2edff');
+      R(26, 26, 7, 62, '#991b1b');
+      R(29, 26, 1, 62, '#7f1d1d');
+      R(89, 26, 7, 62, '#991b1b');
+      R(92, 26, 1, 62, '#7f1d1d');
+      R(22, 88, 78, 4, '#57371d');
+
+      /* wreath between fireplace and tree */
+      disc(192, 58, 11, '#166534');
+      disc(192, 58, 6, '#754a28');
+      [[0, -11], [8, -8], [11, 0], [8, 8], [0, 11], [-8, 8], [-11, 0], [-8, -8]].forEach(function (o) {
+        R(192 + o[0] - 1, 58 + o[1] - 1, 2, 2, '#ef4444');
+      });
+      R(188, 68, 8, 3, '#dc2626');
+
+      /* log basket beside the fireplace */
+      R(94, 158, 22, 14, '#8a6a42');
+      R(92, 154, 26, 4, '#6e5230');
+      for (var lx = 98; lx < 116; lx += 6) R(lx, 158, 1, 14, '#6e5230');
+      disc(100, 155, 3, '#c9a06b');
+      disc(108, 153, 3, '#d6b183');
+      disc(104, 157, 2, '#c9a06b');
+      R(100, 155, 1, 1, '#b08954');
+      R(108, 153, 1, 1, '#b08954');
+
+      /* fireplace: brick body, mantel, glowing firebox */
+      R(118, 104, 60, 64, '#8a3b2e');
+      for (var brow = 0; brow < 7; brow++) {
+        var byy = 112 + brow * 8;
+        R(118, byy, 60, 1, '#6e2f24');
+        var off = (brow % 2) ? 8 : 0;
+        for (var bx = 126 + off; bx < 178; bx += 16) R(bx, byy, 1, 8, '#6e2f24');
+      }
+      R(112, 98, 72, 7, '#5b3a24');
+      R(112, 96, 72, 2, '#6e4a2e');
+      R(134, 126, 28, 36, '#180b06');
+      ctx.globalAlpha = .08;
+      disc(148, 140, 26, '#f59e0b');
+      ctx.globalAlpha = .07;
+      disc(148, 142, 17, '#fbbf24');
+      ctx.globalAlpha = 1;
+      R(138, 156, 20, 3, '#7c2d12');
+      R(138, 150, 20, 3, '#6e4a2e');
+      R(140, 154, 18, 3, '#4a2e18');
+      disc(140, 151, 2, '#deb887');
+      disc(156, 155, 2, '#deb887');
+      var f1 = 1 + Math.sin(tt * 9) * .18 + Math.sin(tt * 23) * .1;
+      var f2 = 1 + Math.sin(tt * 13 + 1) * .22;
+      var f3 = 1 + Math.sin(tt * 17 + 4) * .25;
+      flame(148, 158, 26 * f1, 14, '#ea580c', Math.sin(tt * 7) * 2);
+      flame(146, 158, 18 * f2, 9, '#f59e0b', Math.sin(tt * 11 + 2) * 1.5);
+      flame(148, 158, 10 * f3, 5, '#fef3c7', 0);
+      for (var ek = 0; ek < 4; ek++) {
+        var ey = 158 - ((tt * 14 + ek * 9) % 24);
+        if (ey > 130) R(142 + ((ek * 7) % 14) + Math.sin(tt * 5 + ek) * 2, ey, 1, 1, '#fbbf24');
+      }
+      /* stockings + mantel garland + candles */
+      [126, 146, 166].forEach(function (sx2, idx) {
+        var col = ['#dc2626', '#16a34a', '#f59e0b'][idx];
+        R(sx2, 105, 7, 3, '#f8fafc');
+        R(sx2, 108, 7, 9, col);
+        R(sx2 + 4, 114, 6, 3, col);
+      });
+      for (var gx2 = 114; gx2 < 182; gx2 += 4) {
+        R(gx2, 102, 2, 2, '#166534');
+        if ((gx2 - 114) % 16 === 0) R(gx2, 104, 2, 2, '#ef4444');
+      }
+      [120, 170].forEach(function (cx2) {
+        R(cx2 - 1, 96, 5, 2, '#b45309');
+        R(cx2, 88, 3, 8, '#fef3c7');
+        R(cx2 + 1, 85 + (Math.sin(tt * 11 + cx2) > 0 ? 0 : 1), 1, 2, '#f59e0b');
+      });
+
+      /* hearth rug, tree skirt, the tree itself */
+      R(108, 168, 84, 4, '#7f1d1d');
+      R(104, 172, 92, 4, '#991b1b');
+      for (var rx = 112; rx < 192; rx += 8) R(rx, 168, 2, 1, '#f59e0b');
+      R(222, 162, 40, 4, '#b91c1c');
+      R(218, 166, 48, 4, '#991b1b');
+      pine(242, 170, 104, '#14532d', '#1a6b3c');
+      fx.ornaments.forEach(function (o) {
+        R(o.x, o.y, o.s, o.s, Math.sin(tt * 3 + o.ph) > 0 ? o.c : o.dim);
+      });
+      var starC = Math.sin(tt * 2.4) > -.2 ? '#ffd166' : '#f59e0b';
+      R(242, 46, 1, 13, starC);
+      R(236, 52, 13, 1, starC);
+      R(241, 51, 3, 3, starC);
+      R(239, 49, 1, 1, starC);
+      R(245, 49, 1, 1, starC);
+      R(239, 55, 1, 1, starC);
+      R(245, 55, 1, 1, starC);
+      gift(204, 156, 12, 10, '#dc2626', '#ffd166');
+      gift(228, 164, 9, 8, '#2563eb', '#fbbf24');
+      gift(264, 158, 10, 8, '#16a34a', '#f8fafc');
+    }
+
+    function springScene(tt) {
+      skyBand('#2c1540', '#a83e70', '#ffb3c8', 120);
+      disc(182, 110, 10, '#ffe0ec');
+      disc(182, 110, 6, '#fff0f5');
+      peak(150, 122, 95, 18, '#7c3f63');
+      peak(285, 122, 75, 14, '#8a4a6b');
+      /* pagoda on the far hill — tiers overlap the roof below by 2px;
+         a 15px step with 9px bodies left a sky gap under every tier */
+      for (var i = 0; i < 3; i++) {
+        var bw = 24 - i * 5, by = 118 - i * 12;
+        R(150 - bw / 2, by - 11, bw, 11, '#4a2340');
+        R(150 - bw / 2 - 6, by - 12, bw + 12, 3, '#2e1229');
+        R(150 - bw / 2 - 8, by - 13, 3, 2, '#2e1229');
+        R(150 + bw / 2 + 5, by - 13, 3, 2, '#2e1229');
+      }
+      R(149, 70, 2, 13, '#2e1229');
+      R(148, 67, 4, 3, '#2e1229');
+      R(0, 122, PW, 58, '#3e7a4d');
+      for (var j = 0; j < 12; j++) R((j * 53 + 9) % PW, 128 + (j * 19) % 44, 10 + (j * 7) % 14, 3, j % 2 ? '#579c66' : '#356b43');
+      speckles(80, 126, 176, ['#ffb3c8', '#ff8fb3', '#ffd9e4'], 2);
+      /* stepping-stone path from the torii */
+      for (var s2 = 0; s2 < 6; s2++) {
+        var px = 258 - s2 * 19, py = 156 + s2 * 4;
+        R(px, py, 11, 3, '#cbb59a');
+      }
+      /* torii gate, right */
+      R(252, 104, 6, 52, '#9e2b25');
+      R(284, 104, 6, 52, '#9e2b25');
+      R(256, 104, 2, 52, '#7f1d1d');
+      R(288, 104, 2, 52, '#7f1d1d');
+      R(244, 100, 54, 5, '#b91c1c');
+      R(248, 95, 46, 5, '#b91c1c');
+      R(242, 94, 6, 4, '#b91c1c');
+      R(294, 94, 6, 4, '#b91c1c');
+      R(255, 114, 32, 4, '#9e2b25');
+      R(269, 105, 4, 9, '#9e2b25');
+      /* stone lantern by the path, right of the composer where it stays visible */
+      R(228, 166, 12, 3, '#9aa5ad');
+      R(232, 156, 4, 10, '#9aa5ad');
+      R(229, 148, 10, 8, '#aeb8bf');
+      R(232, 150, 4, 4, '#fbbf24');
+      R(227, 144, 14, 4, '#8b959d');
+      /* sakura trunk and branches — every branch runs UP INTO a crown disc
+         (tips end inside the mass, which is drawn over them), so the crown
+         is held by the branches instead of floating above their tips */
+      for (var b = 0; b < 16; b++) R(72 + Math.floor(b * .4), 156 - b * 4, Math.max(2, 7 - Math.floor(b / 4)), 4, '#4a2c28');
+      branch(76, 104, 2, -2, 5, '#4a2c28', 2);   /* -> (106,74) inside disc (102,70) */
+      branch(74, 100, -1, -2, 5, '#4a2c28', 2);  /* -> (59,70) inside disc (68,72) */
+      branch(78, 98, 1, -2, 6, '#4a2c28', 2);    /* -> (96,62) inside disc (84,62) */
+      branch(73, 96, -1, -2, 6, '#4a2c28', 2);   /* -> (55,60) inside disc (60,56) */
+      /* small tree behind the torii */
+      R(205, 98, 5, 50, '#4a2c28');
+      branch(206, 110, 1, -2, 4, '#4a2c28', 2);  /* -> (218,86) inside disc (206,86) */
+      branch(206, 108, -1, -1, 4, '#4a2c28', 2); /* -> (194,96) inside disc (196,92) */
+      /* solid blossom mass under the speckle blobs (same trick as autumn) */
+      [[84, 62, 25, '#c75b82'], [68, 72, 17, '#d96b97'], [102, 70, 16, '#c75b82'],
+       [60, 56, 16, '#d96b97'], [108, 58, 15, '#d96b97'],
+       [206, 86, 14, '#c75b82'], [196, 92, 10, '#d96b97']].forEach(function (d) {
+        disc(d[0], d[1], d[2], d[3]);
+      });
+      fx.canopy.forEach(function (bw2) { R(bw2.x, bw2.y, bw2.s, bw2.s, bw2.c); });
+      /* birds: a shallow pixel gull, not a dash */
+      for (var bd = 0; bd < 2; bd++) {
+        var bx = ((tt * 7 + bd * 120) % (PW + 60)) - 30;
+        var by = 26 + bd * 15 + Math.sin(tt * 1.4 + bd * 2) * 3;
+        [[0, 1], [1, 0], [2, -1], [3, 0], [4, 1]].forEach(function (o) {
+          R(bx + o[0], by + o[1], 1, 1, '#33182e');
+        });
+      }
+    }
+
+    function summerScene(tt) {
+      skyBand('#0284c7', '#38bdf8', '#bae6fd', 102);
+      /* sun in the top-right, clear of the sidebar's text */
+      disc(288, 28, 12, '#fde047');
+      disc(288, 28, 8, '#fef9c3');
+      /* rays as short connected ticks from the disc edge — detached squares
+         floating around the sun read as artifacts */
+      [[0, -1], [.7, -.7], [1, 0], [.7, .7], [0, 1], [-.7, .7], [-1, 0], [-.7, -.7]].forEach(function (d, i) {
+        if ((Math.floor(tt * 1.4) + i) % 3 === 0) return;
+        [13, 15, 17].forEach(function (s) {
+          R(288 + Math.round(d[0] * s) - 1, 28 + Math.round(d[1] * s) - 1, 2, 2, '#fde047');
+        });
+      });
+      fx.clouds.forEach(function (cl) {
+        var cx = ((cl.x + tt * cl.v) % (PW + 140)) - 70;
+        /* fade out behind the sidebar (x<59 in scene space): a white cloud
+           drifting over the RUN readouts washes their labels away */
+        ctx.globalAlpha = cx < 70 ? Math.max(.25, Math.min(1, (cx + 20) / 80)) : 1;
+        cl.bumps.forEach(function (b) { disc(cx + b.dx, cl.y, b.r, '#ffffff'); });
+        R(cx - 4, cl.y, cl.w, 6, '#ffffff');
+        ctx.globalAlpha = 1;
+      });
+      R(0, 102, PW, 36, '#0891b2');
+      R(0, 118, PW, 3, '#0e7d99');
+      R(0, 132, PW, 6, '#0b6e86');
+      [107, 115, 123, 131].forEach(function (row) {
+        var off = (Math.floor(tt * 3) + row) % 8, j = 0;
+        for (var x = -10 + off; x < PW; x += 30, j++) {
+          if ((j * 7 + row) % 5 === 0) continue; /* gaps, or it reads as a grid */
+          R(x + (j % 3), row + ((j * 5) % 3) - 1, 3 + ((j * 3 + row) % 5), 2, (j % 3 === 0) ? '#38bdf8' : '#67e8f9');
+        }
+      });
+      R(0, 138, PW, 42, '#fde68a');
+      R(0, 138, PW, 5, '#fcd34d');
+      speckles(60, 146, 178, ['#f59e0b', '#fbbf24'], 1);
+      /* palm, right */
+      var topX = 278, topY = 104;
+      for (var i = 0; i < 25; i++) {
+        var tx = 282 + Math.round(Math.sin(i * .22) * 9) - Math.round(i * .12);
+        R(tx - 2, 176 - i * 3, 5, 4, i % 2 ? '#92400e' : '#b45309');
+      }
+      [[-1, -.55], [-.8, -.9], [-.35, -1], [.25, -1], [.75, -.85], [1, -.5], [1.05, -.15]].forEach(function (d) {
+        var droop = Math.abs(d[0]) > .7 ? .22 : .08; /* side fronds arc, top fronds reach */
+        for (var s2 = 0; s2 < 16; s2++) {
+          R(topX + d[0] * s2 * 2, topY + d[1] * s2 * 2 + Math.floor(s2 * s2 * droop), 3, 2, s2 % 3 ? '#16a34a' : '#22c55e');
+        }
+      });
+      R(topX - 3, topY + 2, 3, 3, '#92400e');
+      R(topX + 2, topY + 3, 3, 3, '#78350f');
+      /* beach umbrella, left */
+      for (var p = 0; p < 12; p++) R(72 - p, 142 + p * 3, 2, 3, '#78716c');
+      for (var row = 0; row < 9; row++) {
+        var ww = 8 + row * 5, y0 = 140 + row * 2, x0 = 74 - ww / 2;
+        for (var x = x0; x < x0 + ww; x += 7) {
+          R(x, y0, 7, 2, (Math.floor((x - x0) / 7) % 2 === 0) ? '#ef4444' : '#f8fafc');
+        }
+      }
+      R(73, 137, 3, 4, '#f59e0b');
+      /* bucket under the umbrella, clear of the composer */
+      R(88, 164, 13, 10, '#ef4444');
+      R(87, 162, 15, 3, '#dc2626');
+      R(90, 160, 9, 3, '#fde68a');
+      R(92, 156, 2, 5, '#9ca3af');
+    }
+
+    function autumnScene(tt) {
+      skyBand('#24103d', '#8a2d12', '#f59e0b', 112);
+      R(0, 110, PW, 4, '#fde68a');
+      disc(206, 92, 12, '#fb923c');
+      disc(206, 92, 8, '#fed7aa');
+      peak(70, 124, 95, 22, '#6b2410');
+      peak(200, 124, 115, 26, '#7c2d12');
+      peak(300, 124, 75, 18, '#5f1d0a');
+      R(0, 124, PW, 56, '#78350f');
+      ctx.globalAlpha = .5;
+      for (var j = 0; j < 14; j++) R((j * 59 + 7) % PW, 130 + (j * 17) % 44, 6 + (j * 7) % 12, 2, ['#92400e', '#b45309', '#713f12'][j % 3]);
+      ctx.globalAlpha = 1;
+      speckles(70, 128, 178, ['#dc2626', '#ea580c', '#f59e0b'], 2);
+      /* fence */
+      for (var fx2 = 8; fx2 < PW; fx2 += 26) R(fx2, 152, 4, 12, '#57300c');
+      R(0, 156, PW, 2, '#57300c');
+      R(0, 161, PW, 2, '#57300c');
+      /* maple trunks run up INTO the crowns (drawn over them later), and
+         every branch ends inside its crown ellipse — short branches that
+         stop below the crown left the canopy floating disconnected */
+      [54, 152, 258].forEach(function (tx) {
+        for (var i = 0; i < 34; i++) {
+          var tw = Math.max(3, 10 - Math.floor(i / 4));
+          R(tx - Math.floor(tw / 2), 176 - i * 3, tw, 3, '#451a03');
+        }
+        branch(tx, 104, 1, -2, 6, '#451a03', 2);  /* -> (tx+18,68) inside crown */
+        branch(tx, 100, -1, -2, 6, '#451a03', 2); /* -> (tx-18,64) inside crown */
+        branch(tx, 96, 2, -1, 4, '#451a03', 2);   /* -> (tx+24,84) inside crown */
+      });
+      /* scalloped crown mass under the leaf speckles (fx.crown), or the
+         trees read as confetti floating in three perfect circles */
+      fx.crown.forEach(function (d) { disc(d.x, d.y, d.r, d.c); });
+      fx.canopy.forEach(function (bw2) {
+        R(bw2.x, bw2.y, bw2.s, bw2.s, bw2.c);
+        if (bw2.s >= 5) R(bw2.x, bw2.y + bw2.s - 1, bw2.s, 1, bw2.dark);
+      });
+      /* mushrooms left of the composer, where they stay visible */
+      R(68, 172, 4, 6, '#fef3c7');
+      peak(70, 172, 8, 5, '#dc2626');
+      R(67, 169, 2, 1, '#ffffff');
+      R(72, 170, 2, 1, '#ffffff');
+      R(80, 174, 3, 4, '#fef3c7');
+      peak(81, 174, 6, 4, '#ea580c');
+    }
+
+    function draw(tt) {
+      ctx.clearRect(0, 0, PW, PH);
+      if (season === 'winter') winterScene(tt, false);
+      else if (season === 'christmas') christmasScene(tt);
+      else if (season === 'spring') springScene(tt);
+      else if (season === 'summer') summerScene(tt);
+      else if (season === 'autumn') autumnScene(tt);
+      else return;
+      /* christmas is indoors: its snow is drawn inside the window pane by
+         the scene itself, never across the room */
+      if (season !== 'christmas') drawParts(tt);
+    }
+
+    function setSeason(s) {
+      season = s || '';
+      if (!ctx) return;
+      if (!season) {
+        t = 0;
+        ctx.clearRect(0, 0, PW, PH);
+      } else {
+        buildFX(season);
+        t = reduce ? 2.3 : t;
+        draw(t);
+      }
+      if (typeof field !== 'undefined' && field && field.clear) field.clear();
+    }
+
+    function frame(now) {
+      requestAnimationFrame(frame);
+      if (!season || document.hidden) { last = now; return; }
+      if (now - last < 110) return; /* ~9fps: pixel art steps, it does not glide */
+      var dt = Math.min(.5, (now - last) / 1000 || 0.11);
+      last = now;
+      t += dt;
+      draw(t);
+    }
+
+    return {
+      init: function () {
+        if (!ctx) return;
+        cv.width = PW;
+        cv.height = PH;
+        ctx.imageSmoothingEnabled = false;
+        if (!reduce) requestAnimationFrame(frame);
+      },
+      setSeason: setSeason,
+      season: function () { return season; }
     };
   })();
 
@@ -2426,6 +3452,33 @@
     $('#speedGo').addEventListener('click', function () { act('slash', '/speedtest'); });
     $('#btnWorkspace').addEventListener('click', function () { openOverlay('workspace'); });
     $('#btnSettings').addEventListener('click', function () { openOverlay('settings'); });
+    /* Skill rows in Settings and in the skills picker: one delegated
+       listener each, attached here once. The renders run every poll and
+       their DOM is cached, so per-render addEventListener calls stacked
+       up until one click fired act() dozens of times. */
+    $('#setSkillList').addEventListener('click', function (ev) {
+      var rm = ev.target.closest('[data-skill-remove]');
+      if (rm) { act('skill-remove', rm.dataset.skillRemove); return; }
+      var li = ev.target.closest('[data-skill-use]');
+      if (li) act('skill', li.dataset.skillUse);
+    });
+    $('#skillPicker').addEventListener('click', function (ev) {
+      var li = ev.target.closest('[data-skill-use]');
+      if (li) { act('skill', li.dataset.skillUse); closeOverlay(); }
+    });
+    $('#skillPicker').addEventListener('keydown', function (ev) {
+      var li = ev.target.closest('[data-skill-use]');
+      if (li && (ev.key === 'Enter' || ev.key === ' ')) {
+        ev.preventDefault();
+        act('skill', li.dataset.skillUse);
+        closeOverlay();
+      }
+    });
+    /* Bundle installs: delegated once, like the skill rows above. */
+    $('#bundlesList').addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-bundle-install]');
+      if (b && !b.disabled) act('bundle-install', b.dataset.bundleInstall);
+    });
     $('#composerMode').addEventListener('click', function () { openOverlay('skills'); });
     $('#skillsManage').addEventListener('click', function () { openOverlay('settings'); });
     $('#btnMusic').addEventListener('click', musicToggle);
@@ -2463,6 +3516,16 @@
     });
     $('#setFont').addEventListener('change', function () { saveSettings({ fontSize: Number(this.value) }); });
     $('#setCompact').addEventListener('change', function () { saveSettings({ compact: this.checked }); });
+    $('#setFinishSound').addEventListener('change', function () {
+      saveSettings({ finishSound: this.checked });
+      /* OS notifications need permission; ask while this click is the
+         user activation that allows the prompt. */
+      if (this.checked && window.Notification && Notification.permission === 'default') {
+        try { Notification.requestPermission(); } catch (e) {}
+      }
+    });
+    $('#setSeasonal').addEventListener('change', function () { saveSettings({ seasonalThemes: this.checked }); });
+    $('#setSeasonOverride').addEventListener('change', function () { saveSettings({ seasonOverride: this.value }); });
     $('#setMusic').addEventListener('change', function () {
       music.want = this.checked;
       if (music.want) musicPlay(); else if (music.node) music.node.pause();
@@ -2543,6 +3606,22 @@
     });
     $('#questionOpen').addEventListener('click', function () { openOverlay('question'); });
     $('#questionSend').addEventListener('click', sendAnswer);
+    /* Structured-question options: one delegated listener (attached here
+       once, like the skill rows), radio behaviour unless multiple. */
+    $('#questionOptions').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-question-option]');
+      if (!b || !S || !S.question) return;
+      var lab = b.dataset.questionOption;
+      var i = questionSelected.indexOf(lab);
+      if (S.question.multiple) {
+        if (i >= 0) questionSelected.splice(i, 1); else questionSelected.push(lab);
+      } else {
+        questionSelected = (i >= 0) ? [] : [lab];
+      }
+      $$('#questionOptions .question-opt').forEach(function (el) {
+        el.classList.toggle('is-sel', questionSelected.indexOf(el.dataset.questionOption) >= 0);
+      });
+    });
     $('#questionInput').addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAnswer(); }
     });
@@ -2607,13 +3686,60 @@
       $('#count').textContent = input.value.length;
       historyIdx = -1;
       historyDraft = '';
+      slashCycle = null;
+      slashLastCompleted = null;
       if (draftTimer) clearTimeout(draftTimer);
       draftTimer = setTimeout(flushDraft, 350);
+      updateSlashMenu();
+    });
+    /* Clicking a suggestion completes it; mousedown (not click) so the
+       composer never loses focus or the caret flickers. */
+    $('#slashMenu').addEventListener('mousedown', function (e) {
+      var row = e.target.closest('[data-slash]');
+      if (!row) return;
+      e.preventDefault();
+      completeSlash(slashItems[Number(row.dataset.slash)]);
     });
     input.addEventListener('keydown', function (e) {
+      if (slashMenuOpen() && slashItems.length) {
+        var item = slashItems[slashIdx];
+        if (e.key === 'ArrowDown') {
+          e.preventDefault(); slashIdx = (slashIdx + 1) % slashItems.length; renderSlashMenu(); return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault(); slashIdx = (slashIdx - 1 + slashItems.length) % slashItems.length; renderSlashMenu(); return;
+        }
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          /* Minecraft-style cycling: Tab completes the selection; pressing
+             Tab again without typing cycles to the next suggestion from
+             the list that was on screen when cycling started. */
+          if (slashLastCompleted !== null && input.value === slashLastCompleted &&
+              slashCycle && slashCycle.items.length > 1) {
+            slashCycle.idx = (slashCycle.idx + 1) % slashCycle.items.length;
+            completeSlash(slashCycle.items[slashCycle.idx]);
+          } else {
+            slashCycle = { items: slashItems.slice(), idx: slashIdx };
+            completeSlash(item);
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          /* Dismiss only: stopPropagation keeps the document handler from
+             also treating this Esc as "stop the run". */
+          e.preventDefault(); e.stopPropagation();
+          slashDismissedFor = input.value; closeSlashMenu(); return;
+        }
+        if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey) {
+          e.preventDefault();
+          /* A complete command runs; a partial one completes first, the
+             way Tab would — so /mod + Enter becomes /model, not an error. */
+          if (item.exact) send(); else completeSlash(item);
+          return;
+        }
+      }
       if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey) { e.preventDefault(); send(); }
       else if (e.key === 'Escape') { e.preventDefault(); act('stop'); }
-      else if (e.key === '/' && !input.value) { e.preventDefault(); openOverlay('palette'); }
       else if (e.key === 'ArrowUp' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
         var before = input.value.slice(0, input.selectionStart || 0);
         if (historyIdx >= 0 || input.value === '' || before.indexOf('\n') === -1) {
@@ -2643,19 +3769,6 @@
       if (atBottom(this)) hideJump();
     });
     window.addEventListener('focus', clearRunNudge);
-
-    $('#paletteInput').addEventListener('input', function () { paletteIdx = 0; renderPalette(); });
-    $('#paletteInput').addEventListener('keydown', function (e) {
-      var list = paletteMatches();
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        if (list[paletteIdx]) runCommand(list[paletteIdx].name);
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault(); paletteIdx = Math.min(list.length - 1, paletteIdx + 1); renderPalette();
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault(); paletteIdx = Math.max(0, paletteIdx - 1); renderPalette();
-      }
-    });
 
     $('#sessionsInput').addEventListener('input', function () {
       sessionsQ = this.value.trim();
@@ -2703,6 +3816,13 @@
     document.addEventListener('click', function () { if (tabMenu) closeTabMenu(); });
     document.addEventListener('contextmenu', function (e) {
       if (!e.target.closest('#tabs')) closeTabMenu();
+      /* Right-click with text highlighted in the transcript copies it,
+         same as Ctrl+C — the webview's own menu does not surface here. */
+      var sel = window.getSelection();
+      if (e.target.closest('#transcriptWrap') && sel && !sel.isCollapsed && String(sel).length) {
+        e.preventDefault();
+        copyText(String(sel));
+      }
     });
     document.addEventListener('keydown', onKey);
   }
@@ -2730,7 +3850,7 @@
     }
     if (mod && k === 'k') { e.preventDefault(); openOverlay('picker'); return; }
     if (mod && k === 'f') { e.preventDefault(); openOverlay('search'); return; }
-    if (mod && k === 'l') { e.preventDefault(); openOverlay('palette'); return; }
+    if (mod && k === 'l') { e.preventDefault(); openSlashAtComposer(); return; }
     if (mod && k === '/') { e.preventDefault(); openOverlay('help'); return; }
     if (e.key === 'F11') {
       if (window.runtime) { e.preventDefault(); act('fullscreen'); }
@@ -2759,13 +3879,34 @@
       flushDraft();
       return;
     }
+    if (((mod && k === 'j') || e.key === '\n') && e.target && e.target.id === 'input') {
+      e.preventDefault();
+      insertNewlineAtCursor(e.target);
+      return;
+    }
     if (mod && e.shiftKey && k === 'c') { e.preventDefault(); copyLastAnswer(); return; }
-    if (mod && k === 'c') { e.preventDefault(); act('stop'); return; }
+    if (mod && k === 'c') {
+      /* A highlight copies — in the transcript via the clipboard helper, in
+         an input via the native copy. Ctrl+C only means Stop when there is
+         nothing to copy: hijacking it unconditionally turned every attempt
+         to copy text mid-run into a stopped run (and a failed tool call). */
+      var sel = window.getSelection();
+      var highlighted = !!(sel && !sel.isCollapsed && String(sel).length);
+      var ae = document.activeElement;
+      var inputHighlighted = typing && ae && typeof ae.selectionStart === 'number' &&
+        ae.selectionEnd > ae.selectionStart;
+      if (highlighted || inputHighlighted) {
+        if (highlighted && !typing) { e.preventDefault(); copyText(String(sel)); }
+        return;
+      }
+      e.preventDefault(); act('stop');
+      return;
+    }
     if (mod && k === 'm') { e.preventDefault(); musicToggle(); return; }
 
     if (typing) return;
     if (e.key === '?') { e.preventDefault(); openOverlay('help'); return; }
-    if (e.key === '/') { e.preventDefault(); openOverlay('palette'); }
+    if (e.key === '/') { e.preventDefault(); openSlashAtComposer(); }
   }
 
   function askClose() {
@@ -2778,6 +3919,7 @@
   function boot() {
     sky.init();
     field.init();
+    seasonBg.init();
     wire();
     musicLoad();
     api.state().then(function (snap) {
@@ -2808,6 +3950,9 @@
   window.__mech = {
     state: function () { return S; },
     sky: sky,
+    seasonBg: seasonBg,
+    seasonForDate: seasonForDate,
+    resolveSeason: function () { return resolveSeason(settingsOf()); },
     act: act,
     setState: function (snap) { S = snap; renderAll(); },
     pause: function () { paused = true; },

@@ -55,7 +55,7 @@ func requireSection(t *testing.T, a *App, want int) {
 // commits the model AND the effort together.
 func TestModelPickerFetchesLiveModelsThenAppliesModelAndEffort(t *testing.T) {
 	withKey(t)
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	t.Cleanup(a.Runtime().Close)
 
 	// A live list that the built-ins do not contain, so we can prove the
@@ -108,7 +108,7 @@ func TestModelPickerFetchesLiveModelsThenAppliesModelAndEffort(t *testing.T) {
 func TestSwitchingProviderRefetchesAndReanchorsModel(t *testing.T) {
 	withKey(t)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-real")
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	t.Cleanup(a.Runtime().Close)
 
 	a.openPicker()
@@ -139,7 +139,7 @@ func TestSwitchingProviderRefetchesAndReanchorsModel(t *testing.T) {
 // A filtered model list sends the model's name, not the row's visible index:
 // that index points into the unfiltered list and drafts a different model.
 func TestSetPickerModelByNameIgnoresListPosition(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	t.Cleanup(a.Runtime().Close)
 	a.openPicker()
 
@@ -174,7 +174,7 @@ func TestSetPickerModelByNameIgnoresListPosition(t *testing.T) {
 // even when seeded from a provider with a different number of models.
 func TestModelCursorStaysInRangeAcrossProviders(t *testing.T) {
 	withKey(t)
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	t.Cleanup(a.Runtime().Close)
 	a.SetModels(OpenAI, []string{"m1", "m2", "m3", "m4", "m5", "m6", "m7"}, nil)
 

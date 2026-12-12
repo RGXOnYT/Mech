@@ -100,8 +100,18 @@ func (a *App) promptWithGoal(s *Session, line string) string {
 	if goal := strings.TrimSpace(s.Goal); goal != "" {
 		b.WriteString("Session goal: " + goal + "\n\n")
 	}
-	if rules := strings.TrimSpace(s.Rules); rules != "" {
+	/* Standing instructions: the session's pinned copy if /rules loaded
+	   one, otherwise whatever the workspace (and profile) provide right
+	   now — AGENTS.md and friends load themselves, no command needed. */
+	rules := strings.TrimSpace(s.Rules)
+	if rules == "" {
+		rules = a.projectRules()
+	}
+	if rules != "" {
 		b.WriteString("Project rules:\n" + rules + "\n\n")
+	}
+	if mem := strings.TrimSpace(LoadMemory()); mem != "" {
+		b.WriteString("Long-term memory:\n" + truncateRunes(mem, 8000) + "\n\n")
 	}
 	if style := strings.TrimSpace(s.Style); style != "" {
 		b.WriteString("Style for this session: " + style + "\n\n")
@@ -248,7 +258,7 @@ func (a *App) runSlash(sessionID, line string) []Command {
 	case "/model":
 		if len(args) == 0 {
 			p := a.CurrentProvider()
-			if p == Mock || p == Offline {
+			if p == Offline {
 				a.openPicker()
 				a.pickerSection = 0
 				a.status = "No provider connected — choose one first"
@@ -268,7 +278,8 @@ func (a *App) runSlash(sessionID, line string) []Command {
 			return nil
 		}
 		if len(args) == 0 {
-			// Cycle through every mode: plan, build, ask, review, research.
+			// Cycle the roster modes (plan, build). Review/Research are
+			// skills now; they are picked from the skills menu, not cycled.
 			for i, m := range AllModes {
 				if m == s.Mode {
 					s.Mode = AllModes[(i+1)%len(AllModes)]
@@ -286,6 +297,14 @@ func (a *App) runSlash(sessionID, line string) []Command {
 				a.status = "Mode: " + m.Label()
 				return nil
 			}
+		}
+		/* Review/Research are skills, not roster modes, but typing their
+		   name still selects the gated mode they imply. */
+		if m, ok := ModeByID(args[0]); ok {
+			s.Mode = m
+			s.Skill = skillIDForMode(m)
+			a.status = "Mode: " + m.Label()
+			return nil
 		}
 		a.status = "Unknown mode " + args[0]
 		return nil
@@ -410,11 +429,147 @@ func (a *App) runSlash(sessionID, line string) []Command {
 		rules := a.projectRules()
 		if rules == "" {
 			s.Rules = ""
-			a.pushSystem("No project rules found (looking for .mech/rules.md)")
+			a.pushSystem("No project instructions found (looking for AGENTS.md, .mech/rules.md, MECH_RULES.md — they load automatically when present)")
 			return nil
 		}
 		s.Rules = rules
 		a.pushSystem("Loaded the project rules (" + itoa(len(rules)) + " characters)")
+		return nil
+
+	case "/memory":
+		if len(args) == 0 {
+			if mem := LoadMemory(); mem != "" {
+				a.pushSystem("Long-term memory:\n" + mem)
+			} else {
+				a.pushSystem("Long-term memory is empty — /memory add <fact> to save one (the remember tool does the same mid-run)")
+			}
+			return nil
+		}
+		switch args[0] {
+		case "add":
+			text := strings.Join(args[1:], " ")
+			if strings.TrimSpace(text) == "" {
+				a.pushSystem("Usage: /memory add <fact>")
+				return nil
+			}
+			if err := AddMemory(text); err != nil {
+				a.pushSystem("Memory: " + err.Error())
+			} else {
+				a.pushSystem("Remembered: " + strings.TrimSpace(text))
+			}
+		case "clear":
+			if err := ClearMemory(); err != nil {
+				a.pushSystem("Memory: " + err.Error())
+			} else {
+				a.pushSystem("Long-term memory cleared")
+			}
+		default:
+			a.pushSystem("Usage: /memory [add <fact> | clear]")
+		}
+		return nil
+
+	case "/undo":
+		if a.workspace == nil {
+			a.pushSystem("No workspace open — nothing to undo")
+			return nil
+		}
+		summary, restored, err := RestoreLatestSnapshot(a.workspace)
+		switch {
+		case err != nil:
+			a.pushSystem("Undo failed: " + err.Error())
+		case !restored:
+			a.pushSystem("No snapshots yet — file edits are snapshotted before they run, then /undo restores the last one")
+		default:
+			a.pushSystem("Undid the last file change: " + summary)
+		}
+		return nil
+
+	case "/snapshots":
+		if a.workspace == nil {
+			a.pushSystem("No workspace open")
+			return nil
+		}
+		a.pushSystem(fmt.Sprintf("%d snapshot(s) stored for this workspace (file tools only; shell/git changes aren't captured). /undo restores the newest.", SnapshotCount(a.workspace)))
+		return nil
+
+	case "/mcp":
+		defaultMCP.Start(a.workspace)
+		if len(args) > 0 && args[0] == "reload" {
+			defaultMCP.Reload(a.workspace)
+			a.pushSystem("MCP servers reloading — tools appear as handshakes land; /mcp shows status")
+			return nil
+		}
+		lines := defaultMCP.StatusLines()
+		if len(lines) == 0 {
+			a.pushSystem("No MCP servers configured. Add mcp.json to %LOCALAPPDATA%\\mech or .mech\\mcp.json in the workspace: {\"mcpServers\":{\"name\":{\"command\":\"npx\",\"args\":[\"-y\",\"pkg\"]}}}")
+			return nil
+		}
+		a.pushSystem("MCP servers:\n" + strings.Join(lines, "\n"))
+		return nil
+
+	case "/plugin":
+		if len(args) == 0 {
+			defaultPlugins.Start(a.workspace)
+			lines := defaultPlugins.StatusLines()
+			if len(lines) == 0 {
+				a.pushSystem("No plugins configured. /plugin install <npm-name> (run via npx) or /plugin install ./path.js (run via node) to add one")
+				return nil
+			}
+			a.pushSystem("Plugins:\n" + strings.Join(lines, "\n"))
+			return nil
+		}
+		switch args[0] {
+		case "install":
+			if len(args) < 2 {
+				a.pushSystem("Usage: /plugin install <npm-name | ./path.js>")
+				return nil
+			}
+			name, err := PluginInstall(args[1])
+			if err != nil {
+				a.pushSystem("Plugin install failed: " + err.Error())
+				return nil
+			}
+			defaultPlugins.Reload(a.workspace)
+			a.pushSystem("Installed plugin " + name + " — starting it now; /plugin shows status")
+		case "remove":
+			if len(args) < 2 {
+				a.pushSystem("Usage: /plugin remove <name>")
+				return nil
+			}
+			if err := PluginRemove(args[1]); err != nil {
+				a.pushSystem("Plugin remove failed: " + err.Error())
+				return nil
+			}
+			defaultPlugins.Reload(a.workspace)
+			a.pushSystem("Removed plugin " + args[1])
+		case "reload":
+			defaultPlugins.Reload(a.workspace)
+			a.pushSystem("Plugins reloading — tools appear as handshakes land; /plugin shows status")
+		default:
+			a.pushSystem("Usage: /plugin [install <npm-name | ./path.js> | remove <name> | reload]")
+		}
+		return nil
+
+	case "/bundles":
+		if len(args) > 0 && args[0] == "install" {
+			if len(args) < 2 {
+				a.pushSystem("Usage: /bundles install <id> — see /bundles")
+				return nil
+			}
+			if _, err := a.ApplyBundle(args[1]); err != nil {
+				a.pushSystem("Bundle install failed: " + err.Error())
+			}
+			return nil
+		}
+		lines := []string{"Bundles — click Install in the Bundles panel (or /bundles install <id>):"}
+		for _, b := range BuiltinBundles() {
+			state := "available"
+			if a.bundleInstalled(b) {
+				state = "installed"
+			}
+			lines = append(lines, fmt.Sprintf("%s (%s) — %s [%s]", b.ID, b.Name, b.Description, state))
+		}
+		a.pushSystem(strings.Join(lines, "\n"))
 		return nil
 
 	case "/autonomy":
@@ -545,7 +700,7 @@ func (a *App) cmdModelDirect(args []string) []Command {
 		preset, model = p, strings.Join(args[1:], " ")
 	} else if len(args) == 1 {
 		preset, model = a.CurrentProvider(), args[0]
-		if preset == Mock || preset == Offline {
+		if preset == Offline {
 			a.status = "No provider connected — choose one first"
 			return nil
 		}
@@ -637,7 +792,12 @@ func (a *App) saveAPIKey() []Command {
 		a.status += " (key NOT saved: " + savedErr.Error() + ")"
 	}
 	a.pushSystem(fmt.Sprintf("Connected to %s (%s)", preset.Label(), preset.DefaultModel()))
-	return []Command{{Kind: EffectShutdown}}
+	// The new provider's catalog lands quietly in the background, so the
+	// picker already knows its models instead of showing fallbacks.
+	return []Command{
+		{Kind: EffectShutdown},
+		{Kind: EffectFetchModels, Provider: preset, Quiet: true},
+	}
 }
 
 // slashCommand is one palette entry. The palette is built from this table so
@@ -653,6 +813,12 @@ var slashCommands = []slashCommand{
 	{"goal", "show or set the session goal"},
 	{"style", "set the style for this session"},
 	{"rules", "load the project's own rules"},
+	{"memory", "persistent memory: view, add, clear"},
+	{"undo", "restore files from before the last tool edit"},
+	{"snapshots", "list stored file snapshots"},
+	{"mcp", "MCP servers: status and tools (/mcp reload to restart)"},
+	{"plugin", "plugins: list, install (npm/npx), remove, reload"},
+	{"bundles", "install skill + MCP + plugin bundles in one click"},
 	{"autonomy", "how independently the agent may work"},
 	{"budget", "cap the tokens this session may spend"},
 	{"tools", "list the tools the model may call"},

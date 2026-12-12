@@ -4,10 +4,10 @@
 // sibling file, so the vocabulary has exactly one home and implementations can
 // be read without hunting.
 //
-// The pieces: a Runtime seam with a live (real provider, real tools) and a
-// mock (fixtures, always labeled SIMULATED) implementation; a Workspace
-// sandbox that file tools cannot escape; and an App holding all the app
-// state, kept free of I/O so it stays testable.
+// The pieces: a Runtime seam with a live implementation (real provider, real
+// tools) plus an offline placeholder; a Workspace sandbox that file tools
+// cannot escape; and an App holding all the app state, kept free of I/O so
+// it stays testable.
 package mech
 
 import "time"
@@ -20,20 +20,35 @@ import "time"
 type ProviderID string
 
 const (
-	Mock       ProviderID = "mock"
-	Offline    ProviderID = "offline"
-	OpenRouter ProviderID = "openrouter"
-	OpenAI     ProviderID = "openai"
-	Anthropic  ProviderID = "anthropic"
-	Gemini     ProviderID = "gemini"
-	Opencode   ProviderID = "opencode"
-	Ollama     ProviderID = "ollama"
+	Offline     ProviderID = "offline"
+	OpenRouter  ProviderID = "openrouter"
+	OpenAI      ProviderID = "openai"
+	Anthropic   ProviderID = "anthropic"
+	Gemini      ProviderID = "gemini"
+	Opencode    ProviderID = "opencode"
+	Ollama      ProviderID = "ollama"
+	ZAI         ProviderID = "zai"
+	DeepSeek    ProviderID = "deepseek"
+	Groq        ProviderID = "groq"
+	Mistral     ProviderID = "mistral"
+	XAI         ProviderID = "xai"
+	Moonshot    ProviderID = "moonshot"
+	MiniMax     ProviderID = "minimax"
+	Qwen        ProviderID = "qwen"
+	Together    ProviderID = "together"
+	Fireworks   ProviderID = "fireworks"
+	Cerebras    ProviderID = "cerebras"
+	SiliconFlow ProviderID = "siliconflow"
+	Perplexity  ProviderID = "perplexity"
+	Cohere      ProviderID = "cohere"
+	LMStudio    ProviderID = "lmstudio"
+	Vercel      ProviderID = "vercel"
 )
 
-// AllProviders is every preset, in menu order. Mock is deliberately absent:
-// it is a test/headless fixture, not something the product offers. The
-// constant stays so tests and -headless can still build one.
-var AllProviders = []ProviderID{OpenRouter, OpenAI, Anthropic, Gemini, Opencode, Ollama}
+// AllProviders is every preset, in menu order.
+var AllProviders = []ProviderID{OpenRouter, OpenAI, Anthropic, Gemini, Opencode, Ollama,
+	ZAI, DeepSeek, Groq, Mistral, XAI, Moonshot, MiniMax, Qwen, Together, Fireworks,
+	Cerebras, SiliconFlow, Perplexity, Cohere, LMStudio, Vercel}
 
 // Protocol is a provider wire format.
 type Protocol int
@@ -59,20 +74,24 @@ const (
 	ModeResearch             // reads the workspace and the web, cites its sources
 )
 
-// AllModes in menu order.
-var AllModes = []Mode{ModePlan, ModeBuild, ModeAsk, ModeReview, ModeResearch}
+// AllModes in menu order. Ask is retired (saved Ask sessions read as
+// Build); Review and Research live on as skills whose implied mode still
+// gates tools, but they are no longer modes in the roster or the cycle.
+var AllModes = []Mode{ModePlan, ModeBuild}
 
 // ModeTools are the tools a mode may call. A mode that cannot change
 // anything is not offered the tools that would.
 func (m Mode) ModeTools() []string {
 	switch m {
 	case ModeBuild:
-		return AllowedTools
+		out := append([]string{}, AllowedTools...)
+		out = append(out, MCPNames()...)
+		return append(out, PluginNames()...)
 	case ModeReview:
 		return []string{"read_file", "multi_read", "list_files", "dir", "search", "grep", "glob"}
 	case ModeResearch:
 		return []string{"read_file", "multi_read", "list_files", "dir", "search", "grep", "glob",
-			"websearch", "fetch", "todo"}
+			"websearch", "fetch", "todo", "remember"}
 	default:
 		return nil
 	}
@@ -85,10 +104,16 @@ const (
 	EffortLow Effort = iota
 	EffortMedium
 	EffortHigh
+	// EffortXHigh and EffortMax follow the newer reasoning models (GPT-5.x,
+	// Anthropic max, …). Appended after High so saved effort ids keep their
+	// meaning; the wire layer clamps per protocol/model where a level the
+	// model cannot take would otherwise be sent.
+	EffortXHigh
+	EffortMax
 )
 
 // AllEfforts in menu order.
-var AllEfforts = []Effort{EffortLow, EffortMedium, EffortHigh}
+var AllEfforts = []Effort{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax}
 
 // ---------------------------------------------------------------------------
 // Conversation
@@ -127,14 +152,10 @@ const (
 
 // TranscriptEntry is one rendered row in a session transcript. Exactly the
 // fields relevant to Kind are meaningful; the rest are zero.
-//
-// Simulated marks fixture output. Real provider output MUST set it false —
-// mislabeling live output as simulated is a trust bug, and vice versa.
 type TranscriptEntry struct {
 	Kind      EntryKind
 	ID        string
 	Text      string
-	Simulated bool
 	Success   bool
 	Tool      string
 	Summary   string
@@ -154,11 +175,23 @@ type PendingApproval struct {
 	Args map[string]string
 }
 
+// QuestionOption is one tappable choice on a structured question.
+type QuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
 // PendingQuestion is a question the agent asked, waiting on the operator.
 type PendingQuestion struct {
 	CallID string
 	// Questions holds the agent's questions, one per line.
 	Questions string
+	// Header is the short label shown above the options, if any.
+	Header string
+	// Options are the structured choices (OpenCode-style); empty means
+	// the operator just types an answer.
+	Options  []QuestionOption
+	Multiple bool
 }
 
 // Session is one tab.
@@ -270,8 +303,6 @@ type Event struct {
 	Success bool
 	// Args carries a tool call's string arguments for the approval preview.
 	Args map[string]string
-	// Simulated marks fixture output. Real output MUST set false.
-	Simulated bool
 }
 
 // RunOutcome is how a run ended, reported as Event.Outcome on EvRunFinished.
@@ -309,6 +340,22 @@ func (m ApprovalMode) Label() string {
 		return "Custom"
 	default:
 		return "Zero"
+	}
+}
+
+// ParseApprovalMode maps a persisted mode id ("zero", "balanced", "full",
+// "custom") back to its ApprovalMode. Unknown ids read as Zero, the
+// fail-closed default.
+func ParseApprovalMode(s string) ApprovalMode {
+	switch s {
+	case "balanced":
+		return ApprovalBalanced
+	case "full":
+		return ApprovalFull
+	case "custom":
+		return ApprovalCustom
+	default:
+		return ApprovalZero
 	}
 }
 

@@ -1,0 +1,10 @@
+{
+  "name": "mech-plugin-echo",
+  "version": "1.0.0",
+  "description": "Example Mech plugin: an echo tool plus before/after tool hooks. Zero dependencies.",
+  "main": "index.js",
+  "bin": {
+    "mech-plugin-echo": "index.js"
+  },
+  "license": "MIT"
+}

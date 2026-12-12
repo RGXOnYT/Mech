@@ -19,7 +19,7 @@ func TestPumpReceivesFirstEventAfterConnecting(t *testing.T) {
 		go h.Pump(done)
 		synctest.Wait() // already listening to the silent offline runtime
 
-		next := NewMockRuntime()
+		next := NewFakeRuntime()
 		h.Do(func() { a.SetRuntime(next) })
 		h.Run(Command{Kind: EffectShutdown})
 		next.send(Event{Kind: EvRunStarted, SessionID: s.ID, TaskID: "first-run"})
@@ -38,7 +38,7 @@ func TestRunFinishedSavesSessionsBeforeReturning(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("LOCALAPPDATA", dir)
 
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 	s.PushEntry(TranscriptEntry{Kind: EntryUser, Text: "keep this message"})
 

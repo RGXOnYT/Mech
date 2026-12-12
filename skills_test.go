@@ -5,12 +5,15 @@ import (
 	"testing"
 )
 
-// Skills replaced modes: plan, ask, review and research must still gate tools
+// Skills replaced modes: plan, review and research must still gate tools
 // exactly as the modes did, and an operator's own skill must be able to pick a
-// gate of its own.
+// gate of its own. Ask was retired entirely.
 
 func TestBuiltinSkillsCarryTheirMode(t *testing.T) {
-	for _, id := range []string{"plan", "ask", "review", "research", "build"} {
+	if _, ok := SkillByID("ask"); ok {
+		t.Fatal("retired ask skill is still built in")
+	}
+	for _, id := range []string{"plan", "review", "research", "build"} {
 		sk, ok := SkillByID(id)
 		if !ok {
 			t.Fatalf("built-in skill %q is missing", id)
@@ -37,8 +40,6 @@ func modeForID(id string) Mode {
 	switch id {
 	case "plan":
 		return ModePlan
-	case "ask":
-		return ModeAsk
 	case "review":
 		return ModeReview
 	case "research":
@@ -86,7 +87,7 @@ func TestFindSkillSeesBuiltinsAndCustomSkills(t *testing.T) {
 
 func TestAppSkillLifecycle(t *testing.T) {
 	useTempStore(t)
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 
 	added, err := a.AddSkill(Skill{Name: "Threat Model", Mode: "review", Prompt: "Find the attack path."})
 	if err != nil {
@@ -132,7 +133,7 @@ func TestAppSkillLifecycle(t *testing.T) {
 }
 
 func TestModeCommandKeepsSkillInStep(t *testing.T) {
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := a.Manager().ActiveSession()
 
 	a.RunSlash("/mode research")
@@ -149,7 +150,7 @@ func TestForkAndResumeKeepTheSkill(t *testing.T) {
 	useTempStore(t)
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	added, err := a.AddSkill(Skill{Name: "Threat Model", Mode: "review", Prompt: "x"})
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +166,7 @@ func TestForkAndResumeKeepTheSkill(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b := NewApp(NewMockRuntime(), nil, "proj")
+	b := NewApp(NewFakeRuntime(), nil, "proj")
 	b.Resume(1)
 	if got := b.Manager().ActiveSession().Skill; got != added.ID {
 		t.Fatalf("resumed skill = %q, want %q", got, added.ID)
@@ -174,7 +175,7 @@ func TestForkAndResumeKeepTheSkill(t *testing.T) {
 
 func TestSetRuntimeKeepsTheCompressionPolicy(t *testing.T) {
 	useTempStore(t)
-	a := NewApp(NewMockRuntime(), nil, "proj")
+	a := NewApp(NewFakeRuntime(), nil, "proj")
 	s := DefaultSettings()
 	s.AutoCompress = true
 	s.CompressFloor = 12345
