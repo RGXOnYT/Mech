@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="MechGo">
+  <title>MechGo</title>
+  <desc>Isometric cube with a hex-bolt core on a near-black tile. Rasterized by make-icon.py (Pillow) into Icon.png / appicon.png / icon.ico; keep geometry in sync.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0c1620"/>
+      <stop offset="1" stop-color="#04060a"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="512" cy="512" r="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#22d3ee" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="face" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7ee0f7"/>
+      <stop offset=".55" stop-color="#22a8c8"/>
+      <stop offset="1" stop-color="#09748f"/>
+    </linearGradient>
+    <radialGradient id="lamp" cx="512" cy="170" r="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="hex" width="28" height="49" patternUnits="userSpaceOnUse" patternTransform="scale(2.6)">
+      <path d="M13.99 9.25l13 7.5v15l-13 7.5L1 31.75v-15l12.99-7.5zM3 17.9v12.7l10.99 6.34 11-6.35V17.9l-11-6.34L3 17.9zM0 15l12.98-7.5V0h-2v6.35L0 12.69v2.3zm0 18.5L12.98 41v8h-2v-6.85L0 35.81v-2.3zM15 0v7.5L27.99 15H28v-2.31h-.01L17 6.35V0h-2zm0 49v-8l12.99-7.5H28v2.31h-.01L17 42.15V49h-2z" fill="#ffffff"/>
+    </pattern>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="11"/>
+    </filter>
+    <clipPath id="tile"><rect width="1024" height="1024" rx="200"/></clipPath>
+    <clipPath id="cube"><polygon points="512,164 813,338 813,686 512,860 211,686 211,338"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <circle cx="512" cy="512" r="430" fill="url(#aura)"/>
+
+    <!-- faces: one gradient, per-face shade, lamp sheen on top -->
+    <polygon points="512,164 813,338 512,512 211,338" fill="url(#face)"/>
+    <polygon points="813,338 813,686 512,860 512,512" fill="url(#face)"/>
+    <polygon points="211,338 512,512 512,860 211,686" fill="url(#face)"/>
+    <polygon points="813,338 813,686 512,860 512,512" fill="#000000" opacity=".12"/>
+    <polygon points="211,338 512,512 512,860 211,686" fill="#000000" opacity=".42"/>
+    <rect width="1024" height="1024" fill="url(#hex)" opacity=".05" clip-path="url(#cube)"/>
+    <polygon points="512,164 813,338 512,512 211,338" fill="url(#lamp)"/>
+
+    <!-- edges: glow, machined groove, bright core -->
+    <g fill="none" stroke="#22d3ee" stroke-width="26" opacity=".45" filter="url(#soft)" stroke-linejoin="round">
+      <polygon points="512,164 813,338 813,686 512,860 211,686 211,338"/>
+      <path d="M512 512L813 338M512 512L512 860M512 512L211 338"/>
+    </g>
+    <g fill="none" stroke="#02222a" stroke-opacity=".72" stroke-width="20" stroke-linejoin="round">
+      <polygon points="512,164 813,338 813,686 512,860 211,686 211,338"/>
+      <path d="M512 512L813 338M512 512L512 860M512 512L211 338"/>
+    </g>
+    <g fill="none" stroke="#d9f9ff" stroke-width="9" stroke-linejoin="round">
+      <polygon points="512,164 813,338 813,686 512,860 211,686 211,338"/>
+      <path d="M512 512L813 338M512 512L512 860M512 512L211 338"/>
+    </g>
+    <g fill="#d9f9ff">
+      <circle cx="512" cy="164" r="6"/><circle cx="813" cy="338" r="6"/>
+      <circle cx="813" cy="686" r="6"/><circle cx="512" cy="860" r="6"/>
+      <circle cx="211" cy="686" r="6"/><circle cx="211" cy="338" r="6"/>
+    </g>
+
+    <!-- core bolt -->
+    <polygon points="512,452 564,482 564,542 512,572 460,542 460,482" fill="#eafbff"/>
+    <polygon points="512,470 548,491 548,533 512,554 476,533 476,491" fill="#07333f"/>
+    <polygon points="512,493 528,503 528,521 512,531 496,521 496,503" fill="#22d3ee"/>
+    <circle cx="512" cy="512" r="7" fill="#ffffff"/>
+
+    <!-- hairline glass border -->
+    <rect x="30" y="30" width="964" height="964" rx="170" fill="none" stroke="#ffffff" stroke-opacity=".09" stroke-width="2"/>
+  </g>
+</svg>
