@@ -528,26 +528,28 @@ async function main() {
   await shot('05-search');
   await evalJS('document.querySelector("#ovSearch [data-close]").click(); true');
 
-  /* mode and effort */
-  await evalJS('document.querySelector(\'#modeSeg button[data-mode="ask"]\').click(); true');
+  /* mode and effort. The segment carries plan/build only: Ask was retired
+     (its skill id is gone, /mode ask reads as build), and Review/Research
+     live on as skills, exercised just below. */
+  await evalJS('document.querySelector(\'#modeSeg button[data-mode="plan"]\').click(); true');
   await sleep(600);
   const m = await evalJS('(() => { const s = window.__mech.state(); return s.sessions.filter(x => x.id === s.active)[0].mode; })()');
-  check('mode switched through the segment', m === 'ask', m);
+  check('mode switched through the segment', m === 'plan', m);
   check('the mode switch updates the skill badge',
-    await evalJS('document.querySelector("#composerMode").textContent.trim().toLowerCase() === "ask"'));
+    await evalJS('document.querySelector("#composerMode").textContent.trim().toLowerCase() === "plan"'));
   check('the mode switch updates the active skill',
-    await evalJS('window.__mech.state().activeSkill === "ask"'));
+    await evalJS('window.__mech.state().activeSkill === "plan"'));
   await evalJS('document.querySelector(\'#modeSeg button[data-mode="build"]\').click(); true');
   await sleep(500);
 
   /* Skills: the composer badge opens the picker, and a skill sets both the
-     label and the tool gate. Plan/Ask/Review/Research are skills now. */
+     label and the tool gate. Plan/Review/Research are skills now. */
   await evalJS('document.querySelector("#composerMode").click(); true');
   await sleep(300);
   check('the composer skill badge opens the picker',
     await evalJS('document.body.dataset.overlay === "skills"'));
   const skillRows = await evalJS('document.querySelectorAll("#skillPicker [data-skill-use]").length');
-  check('the skill picker lists every skill', skillRows >= 11, skillRows + ' rows');
+  check('the skill picker lists every skill', skillRows >= 10, skillRows + ' rows');
   await shot('07-skills');
   await evalJS('document.querySelector(\'#skillPicker [data-skill-use="review"]\').click(); true');
   await sleep(700);
@@ -666,7 +668,7 @@ async function main() {
     await evalJS('document.documentElement.dataset.season') === expectedSeason &&
     await evalJS('window.__mech.state().settings.seasonalThemes') === true, expectedSeason);
   check('settings lists the built-in skills', await evalJS(
-    'document.querySelectorAll("#setSkillList li").length >= 11'));
+    'document.querySelectorAll("#setSkillList li").length >= 10'));
   /* Built-ins are bundled behind a dropdown button, collapsed by default;
      the toggle expands and re-collapses them. */
   check('built-in skills start bundled behind the dropdown',
@@ -783,7 +785,7 @@ async function main() {
   /* argument completion: /mode <arg> suggests the modes, Enter runs it */
   await evalJS(`(() => {
     const i = document.querySelector('#input');
-    i.value = '/mode ask';
+    i.value = '/mode plan';
     i.selectionStart = i.selectionEnd = i.value.length;
     i.dispatchEvent(new Event('input', {bubbles:true}));
     i.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}));
@@ -791,7 +793,7 @@ async function main() {
   })()`);
   await sleep(900);
   const slashStatus = await evalJS('window.__mech.state().status');
-  check('completed /mode ask runs', /Mode: Ask/.test(slashStatus || ''), slashStatus);
+  check('completed /mode plan runs', /Mode: Plan/.test(slashStatus || ''), slashStatus);
   check('no overlay appeared at any point', await evalJS('!document.body.dataset.overlay'));
 
   /* the picker moves the app, not just the window */
@@ -803,7 +805,7 @@ async function main() {
   const provRows = await evalJS('document.querySelectorAll("#pickerBody [data-provider]").length');
   check('picker lists the providers', provRows >= 2, provRows + ' providers');
   const effRows = await evalJS('document.querySelectorAll("#pickerBody [data-effort]").length');
-  check('picker lists the efforts', effRows === 3, effRows + ' efforts');
+  check('picker lists the efforts', effRows === 5, effRows + ' efforts');
   const providerBefore = await evalJS('window.__mech.state().provider');
   await evalJS('document.querySelector(\'#pickerBody [data-provider="ollama"]\').click(); true');
   await sleep(900);
