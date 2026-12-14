@@ -879,7 +879,7 @@ var slashCommands = []slashCommand{
 	{"keys", "list or forget saved keys"},
 	{"model", "pick provider, live model, then effort"},
 	{"effort", "set reasoning effort directly"},
-	{"mode", "set the mode: plan, build, ask, review or research"},
+	{"mode", "set the mode: plan, build, review or research"},
 	{"goal", "show or set the session goal"},
 	{"style", "set the style for this session"},
 	{"rules", "load the project's own rules"},

@@ -212,7 +212,7 @@ type Session struct {
 	// with every prompt.
 	Style string
 	Rules string
-	// Skill is the selected way of working (build, plan, ask, review,
+	// Skill is the selected way of working (build, plan, review,
 	// research, or an operator-defined skill). Mode follows from it.
 	Skill string
 	// Autonomy says how much the agent may decide on its own.

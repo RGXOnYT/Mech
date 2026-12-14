@@ -21,7 +21,7 @@ type Skill struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Hint string `json:"hint,omitempty"`
-	// Mode is the tool gate the skill implies: build, plan, ask, review or
+	// Mode is the tool gate the skill implies: build, plan, review or
 	// research. Empty means build.
 	Mode    string `json:"mode,omitempty"`
 	Prompt  string `json:"prompt,omitempty"`

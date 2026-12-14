@@ -834,7 +834,7 @@
           (custom ? '<button class="btn btn--small btn--danger" type="button" data-skill-remove="' + esc(sk.id) + '">Remove</button>' : '') +
         '</span></li>';
     }
-    /* The eleven built-ins are bundled behind one dropdown button; the
+    /* The ten built-ins are bundled behind one dropdown button; the
        operator's own skills stay listed. Open state survives re-renders
        via skillsBuiltinsOpen, not just the DOM. */
     var builtins = skills.filter(function (sk) { return sk.builtin; });
@@ -1791,10 +1791,11 @@
   function slashArgOptions(name, argIdx, done) {
     switch (name) {
       case 'mode':
-        return ['plan', 'build', 'ask', 'review', 'research'].map(function (v) { return { value: v, hint: 'mode' }; });
+        return ['plan', 'build', 'review', 'research'].map(function (v) { return { value: v, hint: 'mode' }; });
       case 'effort':
+        return ['low', 'med', 'high', 'xhigh', 'max'].map(function (v) { return { value: v, hint: 'effort level' }; });
       case 'autonomy':
-        return ['low', 'med', 'high'].map(function (v) { return { value: v, hint: 'effort level' }; });
+        return ['low', 'med', 'high'].map(function (v) { return { value: v, hint: 'autonomy level' }; });
       case 'theme':
         return ['dark', 'light', 'system'].map(function (v) { return { value: v, hint: 'theme' }; });
       case 'layout':
@@ -3424,7 +3425,7 @@
       if (b) act('mode', b.dataset.mode);
     });
     $('#effortValue').addEventListener('click', function () {
-      var order = ['low', 'med', 'high'];
+      var order = ['low', 'med', 'high', 'xhigh', 'max'];
       var next = order[(order.indexOf(S.effort) + 1) % order.length];
       act('effort', next);
     });
