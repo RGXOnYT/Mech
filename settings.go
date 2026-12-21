@@ -46,14 +46,14 @@ type Settings struct {
 	FontSize int    `json:"fontSize,omitempty"` // composer font size in px
 	Layout   string `json:"layout,omitempty"`   // wide | focus | inspector
 
-	// SeasonalThemes turns on the pixel-art seasonal look (winter snow,
-	// Christmas on Dec 24-27, sakura spring, summer, autumn leaves). It is
-	// on by default — see settingsVersion — and deliberately has no
+	// SeasonalThemes turns on the pixel-art seasonal look: the four seasons
+	// plus the holiday and observance calendar drawn in the front end. It
+	// is on by default - see settingsVersion - and deliberately has no
 	// omitempty: an operator who turns it off must stay off, so "false"
-	// has to reach the file. SeasonOverride picks the season by hand for
-	// a preview; "auto" follows the date in the front end.
+	// has to reach the file. SeasonOverride picks the theme by hand for a
+	// preview; "auto" follows the date in the front end.
 	SeasonalThemes bool   `json:"seasonalThemes"`
-	SeasonOverride string `json:"seasonOverride,omitempty"` // auto | winter | christmas | spring | summer | autumn
+	SeasonOverride string `json:"seasonOverride,omitempty"` // auto | winter | spring | summer | autumn | newyear | orthodoxxmas | lunarnewyear | valentines | stpatrick | aprilfools | easter | cincodemayo | europeday | childrensday | july4 | chessday | obon | memorial911 | halloween | stnicholas | christmaseve | christmas
 
 	// Music.
 	MusicEnabled bool `json:"musicEnabled"`
@@ -169,7 +169,11 @@ func (s Settings) normalized() Settings {
 		s.WindowHeight = 0
 	}
 	switch s.SeasonOverride {
-	case "auto", "winter", "christmas", "spring", "summer", "autumn":
+	case "auto", "winter", "spring", "summer", "autumn",
+		"newyear", "orthodoxxmas", "lunarnewyear", "valentines", "stpatrick",
+		"aprilfools", "easter", "cincodemayo", "europeday", "childrensday",
+		"july4", "chessday", "obon", "memorial911", "halloween",
+		"stnicholas", "christmaseve", "christmas":
 	default:
 		s.SeasonOverride = "auto"
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -212,6 +213,12 @@ type Snapshot struct {
 	// snapshot right after one changed (modelsRev in app.go): the window
 	// caches it for /model argument completion between polls.
 	ModelsByProvider map[string][]string `json:"modelsByProvider,omitempty"`
+	// Proxy is the configured outbound proxy endpoint, empty when direct.
+	// Its default port is MECH in A1Z26 (13538).
+	Proxy string `json:"proxy,omitempty"`
+	// ModelEfforts lists the effort ids the current model reported supporting;
+	// empty means every effort level is offered.
+	ModelEfforts []string `json:"modelEfforts,omitempty"`
 }
 
 // containsInt reports whether a list holds a number.
@@ -234,6 +241,8 @@ func entryKind(k EntryKind) string {
 		return "tool"
 	case EntryGoal:
 		return "goal"
+	case EntryReasoning:
+		return "reasoning"
 	default:
 		return "system"
 	}
@@ -318,6 +327,7 @@ func (a *App) Snapshot() Snapshot {
 		SetupDone:      a.settings.SetupDone,
 		DefaultSandbox: DefaultSandbox(),
 		ProviderReady:  a.providerReady(),
+		Proxy:          ProxyURL(),
 	}
 	snap.SandboxIsDefault = samePath(a.workspaceRoot(), snap.DefaultSandbox)
 	if a.speed != nil {
@@ -333,6 +343,11 @@ func (a *App) Snapshot() Snapshot {
 	}
 	if snap.Model == "" {
 		snap.Model = a.CurrentProvider().DefaultModel()
+	}
+	if sup := a.SupportedEfforts(a.CurrentProvider(), snap.Model); len(sup) > 0 {
+		for _, e := range sup {
+			snap.ModelEfforts = append(snap.ModelEfforts, effortID(e))
+		}
 	}
 
 	for _, s := range mgr.Tabs {
@@ -641,6 +656,54 @@ func (a *App) approvalPreview(p PendingApproval) (path string, oldLines, newLine
 		// instead of pretending the preview matches the disk.
 		return path, splitLines(oldText), splitLines(newText)
 
+	case "draw":
+		path = p.Args["path"]
+		mode := strings.ToLower(strings.TrimSpace(p.Args["mode"]))
+		if mode == "" {
+			switch {
+			case strings.TrimSpace(p.Args["shapes"]) != "":
+				mode = "svg"
+			case strings.TrimSpace(p.Args["grid"]) != "" || strings.TrimSpace(p.Args["pixels"]) != "":
+				mode = "pixel"
+			case strings.TrimSpace(p.Args["text"]) != "":
+				mode = "ascii"
+			default:
+				mode = "pixel"
+			}
+		}
+		if path == "" {
+			switch mode {
+			case "svg":
+				path = "drawing.svg"
+			case "ascii":
+				path = "drawing.txt"
+			default:
+				path = "drawing.png"
+			}
+		}
+		newLines = append(newLines, "draw ("+mode+") → "+path)
+		if grid := parseGridRows(p.Args["grid"]); len(grid) > 0 {
+			newLines = append(newLines, "")
+			lines := previewGrid(grid, 64, 40)
+			newLines = append(newLines, strings.Split(lines, "\n")...)
+		} else if strings.TrimSpace(p.Args["shapes"]) != "" {
+			if shapes, err := parseShapes(p.Args["shapes"]); err == nil {
+				for _, sh := range shapes {
+					desc := sh.Type
+					if sh.Text != "" {
+						desc += " " + strconv.Quote(sh.Text)
+					}
+					newLines = append(newLines, desc)
+				}
+			}
+		}
+		if a.workspace != nil {
+			if body, err := a.workspace.ReadRaw(path); err == nil && mode == "svg" {
+				oldLines = splitLines(body)
+			}
+		}
+		return path, oldLines, newLines
+
 	case "multi_edit":
 		// The preview shows the first edited file with every edit to it
 		// applied in order — the before/after the operator is approving.
@@ -781,6 +844,65 @@ func (a *App) CloseSession(id string, force bool) []Command {
 		return nil
 	}
 	return a.closeOne(s, force)
+}
+
+// ForkSession branches a session into a new tab. A fork copies the
+// conversation and its settings; a duplicate also carries the unsent draft
+// and attachments, so it is a full snapshot of the tab as it stands.
+func (a *App) ForkSession(id string, duplicate bool) []Command {
+	if strings.TrimSpace(id) == "" {
+		if s := a.mgr.ActiveSession(); s != nil {
+			id = s.ID
+		}
+	}
+	s := a.mgr.Session(id)
+	if s == nil {
+		a.status = "No session to fork"
+		return nil
+	}
+	title := s.Title + " (fork)"
+	if duplicate {
+		title = s.Title + " (copy)"
+	}
+	nid := a.mgr.Create(title, s.Workspace)
+	fork := a.mgr.Session(nid)
+	if fork == nil {
+		return nil
+	}
+	fork.Goal = s.Goal
+	fork.Mode = s.Mode
+	fork.Skill = s.Skill
+	fork.Style = s.Style
+	fork.Rules = s.Rules
+	fork.Autonomy = s.Autonomy
+	fork.Budget = s.Budget
+	fork.Transcript = append(fork.Transcript, s.Transcript...)
+	if duplicate {
+		fork.Draft = s.Draft
+		fork.Attachments = append([]Attachment(nil), s.Attachments...)
+	}
+	a.afterTabSwitch()
+	if duplicate {
+		a.status = "Duplicated: " + s.Title
+	} else {
+		a.status = "Forked: " + s.Title
+	}
+	return nil
+}
+
+// ApproveAlways resolves the pending approval and adds its tool to the
+// custom allow-list, so the same tool does not ask again this session.
+func (a *App) ApproveAlways() []Command {
+	s := a.mgr.ActiveSession()
+	if s == nil || len(s.PendingApprovals) == 0 {
+		a.status = "Nothing awaiting approval"
+		return nil
+	}
+	p := s.PendingApprovals[0]
+	a.SetToolAllowed(p.Tool, true)
+	cmds := a.Decide(p.CallID, true)
+	a.status = "Approved " + p.Tool + " · always allowing it from now on"
+	return cmds
 }
 
 // RenameSession gives a tab a new name. An empty name is ignored rather than

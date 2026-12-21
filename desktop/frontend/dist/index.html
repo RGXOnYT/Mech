@@ -118,6 +118,17 @@
     </div>
   </header>
 
+  <!-- Horizontal session tabs: the same tabs as the sidebar, laid out in a
+       strip with a + button on the right, for when the sidebar is hidden or
+       you just want tabs across the top. -->
+  <nav class="tabbar" id="tabbar" aria-label="Sessions">
+    <div class="tabbar__tabs" id="hTabs" role="tablist" aria-label="Sessions"></div>
+    <button class="tabbar__add" id="hTabAdd" type="button" title="New session (Ctrl+T)" aria-label="New session">
+      <svg class="ic ic--sm" aria-hidden="true"><use href="#i-plus"/></svg>
+      <span class="tabbar__add-label">New tab</span>
+    </button>
+  </nav>
+
   <div class="work">
 
     <!-- ── Sidebar ───────────────────────────────────────────────────── -->
@@ -125,6 +136,8 @@
       <section class="side__sec">
         <div class="side__h">
           <span>SESSIONS</span>
+          <button class="mini" id="copyThread" type="button" title="Copy the whole transcript" aria-label="Copy the whole transcript">⧉</button>
+          <button class="mini" id="exportThread" type="button" title="Export this conversation as Markdown" aria-label="Export this conversation as Markdown">⇩</button>
           <button class="mini" id="tabAdd" type="button" title="New session (Ctrl+T)" aria-label="New session">
             <svg class="ic ic--sm" aria-hidden="true"><use href="#i-plus"/></svg>
           </button>
@@ -153,7 +166,10 @@
       </section>
 
       <section class="side__sec">
-        <div class="side__h"><span>TOOLS</span><span class="side__count" id="toolCount">0</span></div>
+        <div class="side__h"><span>TOOLS</span><span class="side__count" id="toolCount">0</span>
+          <button class="mini" id="toolLogCopy" type="button" title="Copy the tool log" aria-label="Copy the tool log">⧉</button>
+          <button class="mini" id="toolLogAll" type="button" title="Show all tool calls" aria-label="Show all tool calls">⋯</button>
+        </div>
         <ul class="toollog" id="toolLog"></ul>
       </section>
 
@@ -213,6 +229,8 @@
         <div class="approval__foot">
           <p class="approval__note" id="apHint">Nothing runs until you allow it.</p>
           <div class="btnrow">
+            <button class="btn btn--small" id="btnDiffWrap" type="button" title="Toggle line wrapping in the diff" aria-pressed="false">Wrap</button>
+            <button class="btn" id="btnAlways" type="button" title="Approve this call and allow this tool without asking again">Always allow</button>
             <button class="btn btn--deny" id="btnDeny" type="button">
               <svg class="ic ic--sm" aria-hidden="true"><use href="#i-x"/></svg>Deny<kbd>Ctrl+N</kbd>
             </button>
@@ -223,6 +241,7 @@
         </div>
       </section>
 
+      <div class="queued-chip" id="queuedChip" hidden aria-live="polite"></div>
       <div class="attach-tray" id="attachTray" hidden aria-live="polite"></div>
       <form class="composer" id="composer" autocomplete="off" onsubmit="return false">
         <!-- Slash autocomplete: an inline listbox attached to the composer,
@@ -236,7 +255,8 @@
         </button>
         <input type="file" id="attachInput" multiple hidden>
         <textarea id="input" rows="1" spellcheck="false" placeholder="Message Mech…" aria-label="Prompt"></textarea>
-        <span class="composer__count" id="count">0</span>
+        <span class="composer__count" id="count" title="0 characters · 0 words · about 0 tokens">0</span>
+        <button type="button" class="composer__expand" id="composerExpand" title="Expand or shrink the composer (Ctrl+Shift+E)" aria-label="Expand composer" aria-pressed="false">⤢</button>
         <button type="button" class="send" id="send" title="Send (Enter)">
           <span id="sendLabel">Send</span>
           <svg class="ic" aria-hidden="true"><use href="#i-send"/></svg>
@@ -297,6 +317,10 @@
     </header>
     <div class="panel__body">
       <div class="field"><span class="field__cursor" aria-hidden="true"></span><input id="searchInput" placeholder="find in transcript…" aria-label="Search query"></div>
+      <div class="search-opts">
+        <label class="search-opt"><input type="checkbox" id="searchWord"> whole word</label>
+        <label class="search-opt"><input type="checkbox" id="searchRegex"> regex</label>
+      </div>
       <div id="searchBody"></div>
     </div>
     <footer class="panel__foot"><span class="mono-dim" id="searchFoot">Enter next · Esc closes</span></footer>
@@ -471,12 +495,29 @@
         <div class="set-row">
           <label class="set-label" for="setSeasonOverride">Season</label>
           <select class="keyinput" id="setSeasonOverride" aria-label="Seasonal theme">
-            <option value="auto">Auto — follow the date</option>
+            <option value="auto">Auto - follow the date</option>
             <option value="winter">Winter</option>
-            <option value="christmas">Christmas (Dec 24–27)</option>
-            <option value="spring">Spring — sakura</option>
+            <option value="newyear">New Year (Dec 31 - Jan 1)</option>
+            <option value="orthodoxxmas">Orthodox Christmas (Jan 7)</option>
+            <option value="lunarnewyear">Lunar New Year</option>
+            <option value="valentines">Valentine's Day (Feb 14)</option>
+            <option value="stpatrick">St. Patrick's Day (Mar 17)</option>
+            <option value="easter">Easter Sunday</option>
+            <option value="aprilfools">April Fools' Day (Apr 1)</option>
+            <option value="spring">Spring - sakura</option>
+            <option value="cincodemayo">Cinco de Mayo (May 5)</option>
+            <option value="europeday">Europe Day (May 9)</option>
+            <option value="childrensday">Children's Day (Jun 1)</option>
+            <option value="july4">Fourth of July</option>
+            <option value="chessday">International Chess Day (Jul 20)</option>
             <option value="summer">Summer</option>
+            <option value="obon">Obon Festival (Aug 13-16)</option>
+            <option value="memorial911">9/11 Memorial (Sep 11)</option>
             <option value="autumn">Autumn</option>
+            <option value="halloween">Halloween (Oct 31)</option>
+            <option value="stnicholas">St. Nicholas (Dec 5-6)</option>
+            <option value="christmaseve">Christmas Eve (Dec 24)</option>
+            <option value="christmas">Christmas (Dec 25-27)</option>
           </select>
         </div>
         <p class="set-note" id="setSeasonNote"></p>
@@ -553,6 +594,7 @@
             <button class="btn btn--small btn--danger" id="setSandboxClear" type="button">Clear workspace</button>
           </span>
         </div>
+        <p class="set-note" id="setProxyNote"></p>
       </section>
 
       <section class="set-sec">
@@ -576,7 +618,11 @@
     </div>
     <footer class="panel__foot panel__foot--row">
       <span class="mono-dim" id="settingsNote">Changes save as you make them.</span>
-      <button class="btn btn--approve" id="settingsDone" type="button">Done</button>
+      <span class="panel__actions">
+        <button class="btn btn--small" id="settingsReset" type="button" title="Restore theme, sound and compression defaults">Reset defaults</button>
+        <button class="btn btn--small" id="settingsHelp" type="button" title="Keyboard shortcuts (F1)">Shortcuts</button>
+        <button class="btn btn--approve" id="settingsDone" type="button">Done</button>
+      </span>
     </footer>
   </div>
 </div>

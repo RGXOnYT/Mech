@@ -103,15 +103,20 @@ function startStubProvider() {
         } else {
           msg.content = 'stub reply';
         }
+        const reasoning = 'Stub reasoning: checking the request before answering.';
+        msg.reasoning_content = reasoning;
         if (body.stream) {
-          /* SSE: text in two fragments, tool calls fragmented by index —
-             the shape the app's streaming path reassembles. */
+          /* SSE: reasoning then text in two fragments, tool calls fragmented
+             by index — the shape the app's streaming path reassembles. */
           res.writeHead(200, { 'Content-Type': 'text/event-stream' });
           const sse = (delta, fin) => 'data: ' + JSON.stringify({
             id: 'chatcmpl-stub', object: 'chat.completion.chunk',
             model: body.model || 'stub-sonnet',
             choices: [{ index: 0, delta: delta, finish_reason: fin || null }]
           }) + '\n\n';
+          const rh = Math.ceil(reasoning.length / 2);
+          res.write(sse({ reasoning_content: reasoning.slice(0, rh) }));
+          res.write(sse({ reasoning_content: reasoning.slice(rh) }));
           if (msg.tool_calls) {
             res.write(sse({ tool_calls: [{ index: 0, id: 'call_verify_1', function: { name: 'list_files', arguments: '{"' } }] }));
             res.write(sse({ tool_calls: [{ index: 0, function: { arguments: 'path":""}' } }] }, 'tool_calls'));
@@ -203,9 +208,11 @@ async function main() {
   if (!CHROME) { console.error('Chrome/Chromium not found — set CHROME_PATH'); cleanupSpawned(); process.exit(2); }
   fs.mkdirSync(SHOTS, { recursive: true });
 
+  let spawnedRoot = null;
   if (!externalURL) {
     const stub = await startStubProvider();
-    await startMech(stub.base);
+    const srv = await startMech(stub.base);
+    spawnedRoot = srv.tmpRoot;
     console.log('stub provider:', stub.base, '· mech:', URL, '(spawned, temp profile)');
   }
 
@@ -474,6 +481,23 @@ async function main() {
   check('the approved run completed with the stub reply',
     after.sessions.filter(s => s.id === after.active)[0].entries.some(e =>
       e.kind === 'assistant' && /listing came back/.test(e.text || '')));
+  const afterEntries = after.sessions.filter(s => s.id === after.active)[0].entries;
+  const reasonEntries = afterEntries.filter(e => e.kind === 'reasoning');
+  check('reasoning is recorded separately from the answer',
+    reasonEntries.length > 0 &&
+    reasonEntries.some(e => /checking the request/.test(e.text || '')) &&
+    afterEntries.filter(e => e.kind === 'assistant').every(e => !/Stub reasoning/.test(e.text || '')),
+    reasonEntries.map(e => e.text).join(' | ') || 'none');
+  check('reasoning renders as a foldable row',
+    await evalJS('!!document.querySelector("#transcript .row--reasoning .reasoning-out")'));
+  await evalJS('document.querySelector("#transcript .row--reasoning .reasoning-line").click(); true');
+  await sleep(250);
+  check('reasoning folds away on click',
+    await evalJS('(() => { const o = document.querySelector("#transcript .row--reasoning .reasoning-out");' +
+      ' const b = document.querySelector("#transcript .row--reasoning .reasoning-line");' +
+      ' return !!o && o.hidden && !!b && b.getAttribute("aria-expanded") === "false"; })()'));
+  await evalJS('document.querySelector("#transcript .row--reasoning .reasoning-line").click(); true');
+  await sleep(250);
 
   /* overlays */
   await evalJS('document.querySelector("#modelValue").click(); true');
@@ -508,6 +532,20 @@ async function main() {
 
   /* The session switcher is the searchable way between open tabs and the
      conversations saved on disk. */
+  if (spawnedRoot) {
+    /* Seed one saved conversation (not open as a tab) right before opening
+       the switcher: a completed run rewrites sessions.json with only the
+       open tabs, so seeding at boot would be wiped by the approval run. */
+    fs.writeFileSync(path.join(spawnedRoot, 'mech', 'sessions.json'), JSON.stringify([{
+      id: 'saved-verify-1',
+      title: 'Saved Preview Check',
+      transcript: [
+        { Kind: 0, Text: 'saved preview needle for the switcher' },
+        { Kind: 1, Text: 'answer' }
+      ],
+      updated: new Date().toISOString()
+    }]));
+  }
   await evalJS(`document.dispatchEvent(new KeyboardEvent('keydown',
     { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true })); true`);
   await sleep(600);
@@ -515,6 +553,21 @@ async function main() {
     await evalJS('document.body.dataset.overlay === "sessions"'));
   const sessionRows = await evalJS('document.querySelectorAll("#sessionsList [data-session-row]").length');
   check('the session switcher lists open tabs', sessionRows >= 1, sessionRows + ' rows');
+  if (spawnedRoot) {
+    const savedDel = await evalJS('document.querySelectorAll("#sessionsList .saved-del").length');
+    check('the switcher lists saved conversations with a delete button', savedDel >= 1, savedDel + ' saved row(s)');
+    const savedPreview = await evalJS('(() => { const n = document.querySelector("#sessionsList .session-preview"); return n ? n.textContent : ""; })()');
+    check('a saved conversation shows its preview', /saved preview needle/.test(savedPreview), savedPreview);
+    await evalJS('document.querySelector("#sessionsList .saved-del").click(); true');
+    await sleep(250);
+    check('deleting a saved conversation asks first',
+      await evalJS('document.body.dataset.overlay === "confirm" && /Delete saved conversation/.test(document.querySelector("#confirmTitle").textContent)'));
+    await evalJS('document.querySelector("#confirmYes").click(); true');
+    await sleep(700);
+    const savedAfter = await evalJS(`fetch('/api/saved').then(r => r.json())`);
+    check('the saved conversation is deleted from disk',
+      !savedAfter || (Array.isArray(savedAfter) && !savedAfter.some(x => x.id === 'saved-verify-1')), JSON.stringify(savedAfter));
+  }
   await evalJS('document.querySelector("#ovSessions [data-close]").click(); true');
   await sleep(200);
 
@@ -559,12 +612,12 @@ async function main() {
   check('a skill sets its tool gate', skillMode === 'review', skillMode);
 
   /* A custom skill can be added and removed, and it keeps the mode it names. */
-  await evalJS('window.__mech.act("skill-add", "", 0, "", { skill: { name: "Verify Skill", mode: "plan", prompt: "verify only" } }); true');
-  await sleep(600);
+  await evalJS('window.__mech.act("skill-add", "", 0, "", { skill: { name: "Verify Skill", mode: "plan", prompt: "verify only" } }).then(() => true)');
+  await sleep(400);
   check('a custom skill can be added', await evalJS(
     'window.__mech.state().skills.some(s => s.id === "verify-skill" && s.mode === "plan")'));
-  await evalJS('window.__mech.act("skill-remove", "verify-skill"); true');
-  await sleep(600);
+  await evalJS('window.__mech.act("skill-remove", "verify-skill").then(() => true)');
+  await sleep(400);
   check('a custom skill can be removed', await evalJS(
     '!window.__mech.state().skills.some(s => s.id === "verify-skill")'));
   await evalJS('window.__mech.act("skill", "build"); true');
@@ -593,10 +646,44 @@ async function main() {
     '!!document.querySelector("#setAutoCompress") && !!document.querySelector("#setFloor") && !!document.querySelector("#setPctSmall")'));
   check('settings shows the accent and volume controls', await evalJS(
     '!!document.querySelector("#setAccent") && !!document.querySelector("#setVolume") && !!document.querySelector("#setMuffle")'));
-  /* Seasonal pixel themes: on by default, the date picks the season
-     (Christmas owns Dec 24–27), and the season drives the accent lamp. */
-  const nowD = new Date(), mon = nowD.getMonth() + 1, day = nowD.getDate();
-  const expectedSeason = (mon === 12 && day >= 24 && day <= 27) ? 'christmas'
+  /* Seasonal pixel themes: on by default, the date picks the theme from
+     the same calendar the front end uses, and the season drives the lamp. */
+  const nowD = new Date(), mon = nowD.getMonth() + 1, day = nowD.getDate(), yr = nowD.getFullYear();
+  const lnyTable = { 2020: 125, 2021: 212, 2022: 201, 2023: 122, 2024: 210, 2025: 129,
+    2026: 217, 2027: 206, 2028: 126, 2029: 213, 2030: 203, 2031: 123, 2032: 211,
+    2033: 131, 2034: 219, 2035: 208, 2036: 128, 2037: 215, 2038: 204, 2039: 124,
+    2040: 212, 2041: 201, 2042: 122, 2043: 210, 2044: 130, 2045: 217, 2046: 206,
+    2047: 126, 2048: 214 };
+  const easterMD = (y) => {
+    const a = y % 19, b = Math.floor(y / 100), c = y % 100;
+    const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4), k = c % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7;
+    const m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const month = Math.floor((h + l - 7 * m + 114) / 31);
+    return month * 100 + ((h + l - 7 * m + 114) % 31) + 1;
+  };
+  const md = mon * 100 + day, easter = easterMD(yr), lny = lnyTable[yr] || 0;
+  const expectedSeason =
+    (mon === 12 && day === 24) ? 'christmaseve'
+    : (mon === 12 && day >= 25 && day <= 27) ? 'christmas'
+    : ((mon === 12 && day === 31) || (mon === 1 && day === 1)) ? 'newyear'
+    : (mon === 1 && day === 7) ? 'orthodoxxmas'
+    : (lny === md) ? 'lunarnewyear'
+    : (mon === 2 && day === 14) ? 'valentines'
+    : (mon === 3 && day === 17) ? 'stpatrick'
+    : (md === easter) ? 'easter'
+    : (mon === 4 && day === 1) ? 'aprilfools'
+    : (mon === 5 && day === 5) ? 'cincodemayo'
+    : (mon === 5 && day === 9) ? 'europeday'
+    : (mon === 6 && day === 1) ? 'childrensday'
+    : (mon === 7 && day === 4) ? 'july4'
+    : (mon === 7 && day === 20) ? 'chessday'
+    : (mon === 8 && day >= 13 && day <= 16) ? 'obon'
+    : (mon === 9 && day === 11) ? 'memorial911'
+    : (mon === 10 && day === 31) ? 'halloween'
+    : (mon === 12 && (day === 5 || day === 6)) ? 'stnicholas'
     : (mon === 12 || mon === 1 || mon === 2) ? 'winter'
     : (mon >= 3 && mon <= 5) ? 'spring'
     : (mon >= 6 && mon <= 8) ? 'summer' : 'autumn';
@@ -700,6 +787,40 @@ async function main() {
   await sleep(700);
   const tabs = await evalJS('document.querySelectorAll("#tabs .session").length');
   check('a second session opened', tabs === tabsBefore + 1, tabsBefore + ' → ' + tabs + ' tabs');
+
+  /* The horizontal tab strip mirrors the sidebar tabs and has its own New
+     tab button; right-clicking a horizontal tab opens the full tab menu. */
+  const hTabsNow = await evalJS('document.querySelectorAll("#hTabs .htab").length');
+  check('the horizontal tab strip mirrors the open tabs', hTabsNow === tabs, hTabsNow + ' horizontal vs ' + tabs + ' sidebar');
+  check('the active horizontal tab matches the active session',
+    await evalJS('(() => { const h = document.querySelector("#hTabs .htab.is-active");' +
+      ' const s = document.querySelector("#tabs .session.is-active");' +
+      ' return !!h && !!s && h.dataset.session === s.dataset.session && h.dataset.session === window.__mech.state().active; })()'));
+  await evalJS('document.querySelector("#hTabAdd").click(); true');
+  await sleep(700);
+  const tabsAfterH = await evalJS('document.querySelectorAll("#tabs .session").length');
+  check('the horizontal New tab button opens a tab', tabsAfterH === tabs + 1, tabs + ' → ' + tabsAfterH + ' tabs');
+  check('the horizontal tab strip adds the new tab too',
+    await evalJS('document.querySelectorAll("#hTabs .htab").length') === tabsAfterH);
+  await evalJS('window.__mech.act("close-force", window.__mech.state().active).then(function () { return true; })');
+  await sleep(700);
+
+  await evalJS(`(() => { const b = document.querySelector('#hTabs .htab');
+    b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 80, clientY: 90 })); return true; })()`);
+  await sleep(250);
+  const menuActs = await evalJS('Array.from(document.querySelectorAll("#tabMenu [data-act]")).map(function (b) { return b.dataset.act; })');
+  check('the tab menu opens from a horizontal tab', await evalJS('!document.querySelector("#tabMenu").hidden'));
+  check('the tab menu offers fork, duplicate, export and copy',
+    ['rename', 'fork', 'duplicate', 'export-md', 'export-json', 'copy', 'delete'].every(a => menuActs.includes(a)), menuActs.join(','));
+  const tabsBeforeFork = await evalJS('document.querySelectorAll("#tabs .session").length');
+  await evalJS('document.querySelector("#tabMenu [data-act=\\"fork\\"]").click(); true');
+  await sleep(800);
+  const forkTitle = await evalJS('(() => { const s = window.__mech.state(); const cur = s.sessions.find(x => x.id === s.active); return cur ? cur.title : ""; })()');
+  const tabsAfterFork = await evalJS('document.querySelectorAll("#tabs .session").length');
+  check('Fork from the tab menu opens a forked tab',
+    tabsAfterFork === tabsBeforeFork + 1 && /\(fork\)/.test(forkTitle), forkTitle + ' · ' + tabsAfterFork + ' tabs');
+  await evalJS('window.__mech.act("close-force", window.__mech.state().active).then(function () { return true; })');
+  await sleep(700);
   await shot('06-two-sessions');
 
   /* commands: from the composer, with inline slash autocomplete */
@@ -905,6 +1026,21 @@ async function main() {
   await sleep(900);
   const stable = await evalJS('window.__probe === document.querySelector("#pickerBody [data-provider]")');
   check('the picker row survives the poll', stable === true, String(stable));
+
+  /* Arrow keys move through the picker sections; Enter applies the pick. */
+  const effBeforeKey = await evalJS('window.__mech.state().pickerEffort');
+  await evalJS(`(() => { for (let i = 0; i < 2; i++)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); return true; })()`);
+  await sleep(200);
+  await evalJS(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); true`);
+  await sleep(700);
+  const effAfterKey = await evalJS('window.__mech.state().pickerEffort');
+  check('arrow keys move the picker effort', effAfterKey !== effBeforeKey, effBeforeKey + ' → ' + effAfterKey);
+  await evalJS(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); true`);
+  await sleep(800);
+  check('Enter applies the picker selection',
+    await evalJS('document.body.dataset.overlay !== "picker" && window.__mech.state().effort === window.__mech.state().pickerEffort'),
+    await evalJS('window.__mech.state().effort'));
   await evalJS('document.querySelector("#ovPicker [data-close]").click(); true');
   await sleep(300);
 
@@ -1059,6 +1195,206 @@ async function main() {
     return document.querySelectorAll('#transcript .row--user .attach-row .attach-chip').length;
   })()`);
   check('a sent prompt shows its attachment chips', sentChips > 0, sentChips + ' chip(s)');
+
+  /* ── QoL checks against a held fixture transcript ─────────────────── */
+  await evalJS('window.__mech.pause(); true');
+  await evalJS(`(() => {
+    const s = JSON.parse(JSON.stringify(window.__mech.state()));
+    const cur = s.sessions.find(x => x.id === s.active);
+    cur.status = 'Idle';
+    s.pending = null;
+    cur.goal = '';
+    cur.title = 'QoL Check';
+    cur.entries = [
+      { kind: 'user', text: 'cat catalog cat', at: '12:00' },
+      { kind: 'assistant', text: 'a cat sat on the mat' },
+      { kind: 'system', text: 'MACHINE notes' }
+    ];
+    window.__mech.setState(s);
+    window.__lastCopy = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: function (t) { window.__lastCopy = t; return Promise.resolve(); } }
+    });
+    return true;
+  })()`);
+  await sleep(300);
+
+  /* transcript copy buttons and timestamps */
+  check('user rows offer a copy button and keep their timestamp',
+    await evalJS('(() => { const r = document.querySelector("#transcript .row--user");' +
+      ' return !!r && r.title === "12:00" && !!r.querySelector("[data-copy=\\"msg\\"]"); })()'));
+  check('system rows offer a copy button',
+    await evalJS('!!document.querySelector("#transcript .row--system [data-copy=\\"msg\\"]")'));
+  await evalJS('document.querySelector("#transcript .row--user [data-copy=\\"msg\\"]").click(); true');
+  await sleep(200);
+  check('the row copy button copies that message',
+    await evalJS('window.__lastCopy === "cat catalog cat"'), await evalJS('JSON.stringify(window.__lastCopy)'));
+
+  /* search: whole-word and regex options. The search box debounces a
+     backend sync after 200ms and that snapshot replaces the held fixture,
+     so every step runs in one synchronous evaluation. */
+  await evalJS('document.querySelector("#btnSearch").click(); true');
+  await sleep(250);
+  const searchRes = await evalJS(`(() => {
+    const out = {};
+    const setInput = v => { const s = document.querySelector('#searchInput'); s.value = v; s.dispatchEvent(new Event('input')); };
+    const foot = () => document.querySelector('#searchFoot').textContent;
+    setInput('cat');
+    out.plain = foot();
+    out.hits = document.querySelectorAll('#searchBody [data-hit]').length;
+    const w = document.querySelector('#searchWord'); w.checked = true; w.dispatchEvent(new Event('change'));
+    out.word = foot();
+    w.checked = false; w.dispatchEvent(new Event('change'));
+    const r = document.querySelector('#searchRegex'); r.checked = true; r.dispatchEvent(new Event('change'));
+    setInput('c[a]t');
+    out.regex = foot();
+    setInput('[');
+    out.invalid = foot();
+    r.checked = false; r.dispatchEvent(new Event('change'));
+    setInput('');
+    return out;
+  })()`);
+  check('search counts every occurrence', /4 matches/.test(searchRes.plain), searchRes.plain);
+  check('search lists one row per hit', searchRes.hits === 4, searchRes.hits + ' rows');
+  check('whole-word search skips partial matches', /3 matches/.test(searchRes.word), searchRes.word);
+  check('regex search matches with a pattern', /4 matches/.test(searchRes.regex), searchRes.regex);
+  check('an invalid regex is explained instead of breaking search', /invalid regex|does not compile/i.test(searchRes.invalid), searchRes.invalid);
+  await sleep(500);
+  await evalJS('document.querySelector("#ovSearch [data-close]").click(); true');
+  await sleep(250);
+
+  /* long transcript: older messages collapse behind a button */
+  await evalJS(`(() => {
+    const s = JSON.parse(JSON.stringify(window.__mech.state()));
+    const cur = s.sessions.find(x => x.id === s.active);
+    cur.status = 'Idle';
+    s.pending = null;
+    cur.entries = Array.from({ length: 180 }, (_, i) => ({ kind: 'system', text: 'filler ' + i }));
+    window.__mech.setState(s);
+    return true;
+  })()`);
+  await sleep(300);
+  const olderText = await evalJS('(() => { const b = document.querySelector("#transcript .older-toggle"); return b ? b.textContent : ""; })()');
+  check('a long transcript collapses older rows behind a button', /Show 20 older messages/.test(olderText), olderText);
+  await evalJS('document.querySelector("#transcript .older-toggle").click(); true');
+  await sleep(250);
+  check('the older-rows button reveals the whole transcript',
+    await evalJS('!document.querySelector("#transcript .older-toggle") && document.querySelectorAll("#transcript .row").length === 180'));
+
+  /* tool log: show all / copy */
+  await evalJS(`(() => {
+    const s = JSON.parse(JSON.stringify(window.__mech.state()));
+    const cur = s.sessions.find(x => x.id === s.active);
+    cur.status = 'Idle';
+    s.pending = null;
+    cur.entries = Array.from({ length: 8 }, (_, i) => ({
+      kind: 'tool', tool: 'tool_' + i, summary: 'did thing ' + i, text: 'output ' + i, success: true
+    }));
+    window.__mech.setState(s);
+    return true;
+  })()`);
+  await sleep(300);
+  check('the tool log shows the latest five by default', await evalJS('document.querySelectorAll("#toolLog li").length') === 5,
+    await evalJS('document.querySelectorAll("#toolLog li").length'));
+  await evalJS('document.querySelector("#toolLogAll").click(); true');
+  await sleep(250);
+  check('the tool log can expand to every call',
+    await evalJS('document.querySelectorAll("#toolLog li").length === 8 && document.querySelector("#toolLogAll").getAttribute("aria-pressed") === "true"'));
+  await evalJS('document.querySelector("#toolLogCopy").click(); true');
+  await sleep(200);
+  check('the tool log copies its calls',
+    await evalJS('/tool_0/.test(window.__lastCopy) && /tool_7/.test(window.__lastCopy)'),
+    await evalJS('window.__lastCopy.slice(0, 60)'));
+
+  /* approval band: draw preview, wrap toggle and Always allow */
+  await evalJS(`(() => {
+    const s = JSON.parse(JSON.stringify(window.__mech.state()));
+    s.pending = { callID: 'qol-c1', tool: 'draw', reason: 'draw pixel → sprite.png',
+      path: 'sprite.png', old: [], new: ['draw (pixel) → sprite.png', 'RR', 'RR'] };
+    window.__mech.setState(s);
+    return true;
+  })()`);
+  await sleep(250);
+  check('the approval band shows the draw preview',
+    await evalJS('!document.querySelector("#approval").hidden && document.querySelectorAll("#diff .dline--add").length === 3'));
+  check('the approval band offers Always allow for this tool',
+    await evalJS('/always allow draw/.test(document.querySelector("#btnAlways").title) && !document.querySelector("#btnAlways").hidden'));
+  await evalJS('document.querySelector("#btnDiffWrap").click(); true');
+  await sleep(150);
+  check('the diff wrap button toggles wrapping',
+    await evalJS('document.querySelector("#approval").classList.contains("is-wrap") && document.querySelector("#btnDiffWrap").getAttribute("aria-pressed") === "true"'));
+  await evalJS('document.querySelector("#btnDiffWrap").click(); true');
+  await sleep(150);
+  check('the diff wrap button toggles back',
+    await evalJS('!document.querySelector("#approval").classList.contains("is-wrap") && document.querySelector("#btnDiffWrap").getAttribute("aria-pressed") === "false"'));
+
+  /* composer stats and expand */
+  const stats = await evalJS(`(() => {
+    const i = document.querySelector('#input');
+    i.value = 'hello world';
+    i.dispatchEvent(new Event('input', { bubbles: true }));
+    const c = document.querySelector('#count');
+    const out = { text: c.textContent, title: c.title };
+    i.value = '';
+    return out;
+  })()`);
+  check('the composer shows characters, words and tokens',
+    stats.text === '11' && /2 words/.test(stats.title) && /token/.test(stats.title), JSON.stringify(stats));
+  const exp = await evalJS(`(() => {
+    const b = document.querySelector('#composerExpand');
+    b.click();
+    const on = document.querySelector('#composer').classList.contains('is-expanded') && b.getAttribute('aria-pressed') === 'true';
+    b.click();
+    const off = !document.querySelector('#composer').classList.contains('is-expanded') && b.getAttribute('aria-pressed') === 'false';
+    return on && off;
+  })()`);
+  check('the composer expand button toggles the tall composer', exp === true);
+  await sleep(450);
+
+  /* queued send: Enter while a run is going keeps the message for after it */
+  const queued = await evalJS(`(() => {
+    const s = JSON.parse(JSON.stringify(window.__mech.state()));
+    const cur = s.sessions.find(x => x.id === s.active);
+    cur.status = 'Running';
+    cur.draft = '';
+    s.pending = null;
+    window.__mech.setState(s);
+    const i = document.querySelector('#input');
+    i.value = 'queued follow-up';
+    document.querySelector('#send').click();
+    window.__mech.setState(s);
+    const chip = document.querySelector('#queuedChip');
+    const shown = !chip.hidden && /Queued after this run/.test(chip.textContent) && /queued follow-up/.test(chip.textContent);
+    const btn = chip.querySelector('[data-queue-cancel]');
+    if (btn) btn.click();
+    return { shown: shown, hidden: chip.hidden };
+  })()`);
+  check('a send while running queues the next message with a cancel chip',
+    queued.shown && queued.hidden, JSON.stringify(queued));
+  await sleep(500);
+  await evalJS(`(() => {
+    const s = JSON.parse(JSON.stringify(window.__mech.state()));
+    const cur = s.sessions.find(x => x.id === s.active);
+    cur.status = 'Running';
+    cur.draft = '';
+    s.pending = null;
+    window.__mech.setState(s);
+    const i = document.querySelector('#input');
+    i.value = 'queued follow-up';
+    document.querySelector('#send').click();
+    cur.status = 'Idle';
+    window.__mech.setState(s);
+    return true;
+  })()`);
+  await sleep(1800);
+  const queuedSent = await evalJS(`(() => {
+    const s = window.__mech.state();
+    const cur = s.sessions.find(x => x.id === s.active);
+    return (cur.entries || []).some(e => e.kind === 'user' && e.text === 'queued follow-up');
+  })()`);
+  check('a queued message sends when the run finishes', queuedSent === true);
+  await evalJS('window.__mech.resume(); true');
 
   out.ok = out.checks.every(c => c.ok);
   fs.writeFileSync(path.join(__dirname, 'verify-report.json'), JSON.stringify(out, null, 2));

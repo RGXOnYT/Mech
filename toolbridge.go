@@ -29,6 +29,8 @@ var AllowedTools = []string{
 	"powershell", "cmd", "git", "clone_repo", "open_app", "close_app", "process", "execute_code", "cronjob", "browser", "computer",
 	// the web and the screen
 	"websearch", "fetch", "http_request", "send_message", "image_generate", "text_to_speech", "screenshot",
+	// pictures
+	"draw",
 }
 
 // SkillManager is the app-side skill store behind the skill tools. Skills
@@ -181,6 +183,23 @@ func DescribeTool(call ToolCall) string {
 		return "send " + call.Arg("platform") + " message to " + clipRunes(call.Arg("target"), 50)
 	case "cronjob":
 		return "cronjob " + call.Arg("action") + ": " + clipRunes(call.Arg("name"), 50)
+	case "draw":
+		mode := strings.ToLower(strings.TrimSpace(call.Arg("mode")))
+		if mode == "" {
+			mode = "pixel"
+		}
+		path := call.Arg("path")
+		if path == "" {
+			switch mode {
+			case "svg":
+				path = "drawing.svg"
+			case "ascii":
+				path = "drawing.txt"
+			default:
+				path = "drawing.png"
+			}
+		}
+		return "draw " + mode + " → " + path
 	case "image_generate":
 		return "generate image: " + clipRunes(strings.TrimSpace(call.Arg("prompt")), 70)
 	case "text_to_speech":
@@ -512,6 +531,25 @@ func ExecuteTool(ws *Workspace, call ToolCall) ToolOutcome {
 			return failure(err)
 		}
 		return ToolOutcome{true, fmt.Sprintf("fetched %d links", len(urls)), out}
+	case "draw":
+		detail, summary, err := ws.Draw(DrawOptions{
+			Mode:       call.Arg("mode"),
+			Path:       call.Arg("path"),
+			Width:      call.IntArg("width", 0),
+			Height:     call.IntArg("height", 0),
+			Scale:      call.IntArg("scale", 0),
+			Background: call.Arg("background"),
+			Palette:    call.Arg("palette"),
+			Grid:       call.Arg("grid"),
+			Pixels:     call.Arg("pixels"),
+			Shapes:     call.Arg("shapes"),
+			Text:       call.Arg("text"),
+			Preview:    call.BoolArg("preview", true),
+		})
+		if err != nil {
+			return failure(err)
+		}
+		return ToolOutcome{true, summary, detail}
 	case "screenshot":
 		out, err := ws.Screenshot(call.Arg("path"))
 		if err != nil {

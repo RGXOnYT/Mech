@@ -559,7 +559,7 @@ func TestURLsAndHeaders(t *testing.T) {
 	if u := BuildJob(Anthropic, "https://api.anthropic.com/v1", "c", EffortMedium, ModeAsk, "hi", nil, nil).URL; u != "https://api.anthropic.com/v1/messages" {
 		t.Errorf("anthropic url = %q", u)
 	}
-	if u := BuildJob(Gemini, "https://g/v1beta", "gemini-2.0-flash", EffortMedium, ModeAsk, "hi", nil, nil).URL; u != "https://g/v1beta/models/gemini-2.0-flash:generateContent" {
+	if u := BuildJob(Gemini, "https://g/v1beta", "gemini-2.0-flash", EffortMedium, ModeAsk, "hi", nil, nil).URL; u != "https://g/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse" {
 		t.Errorf("gemini url = %q", u)
 	}
 	an := BuildJob(Anthropic, "https://x", "c", EffortMedium, ModeAsk, "hi", nil, nil)

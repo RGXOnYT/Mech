@@ -40,6 +40,27 @@ func (a *App) cmdExport(args []string) []Command {
 	if s == nil {
 		return nil
 	}
+	return a.exportSession(s, format, true)
+}
+
+// ExportSession writes one session (not necessarily the focused tab) out in
+// the requested format. The tab menu uses this to export without switching.
+func (a *App) ExportSession(id, format string) []Command {
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format == "" {
+		format = "md"
+	}
+	s := a.mgr.Session(id)
+	if s == nil {
+		s = a.mgr.ActiveSession()
+	}
+	if s == nil {
+		return nil
+	}
+	return a.exportSession(s, format, s.ID == a.mgr.Active)
+}
+
+func (a *App) exportSession(s *Session, format string, active bool) []Command {
 	var body string
 	switch format {
 	case "json":
@@ -63,7 +84,11 @@ func (a *App) cmdExport(args []string) []Command {
 	}
 
 	if a.workspace == nil {
-		a.pushSystem("The export (no workspace to write it to):\n" + body)
+		if active {
+			a.pushSystem("The export (no workspace to write it to):\n" + body)
+		} else {
+			a.status = "No workspace to write the export to"
+		}
 		return nil
 	}
 	name := exportName(s.Title, format)
@@ -80,7 +105,11 @@ func (a *App) cmdExport(args []string) []Command {
 		a.status = "Could not export: " + err.Error()
 		return nil
 	}
-	a.pushSystem("Exported to " + name)
+	if active {
+		a.pushSystem("Exported to " + name)
+	} else {
+		a.status = "Exported " + s.Title + " to " + name
+	}
 	return nil
 }
 
@@ -117,6 +146,8 @@ func transcriptMarkdown(s *Session) string {
 			fmt.Fprintf(&b, "## You\n\n%s\n\n", e.Text)
 		case EntryAssistant:
 			fmt.Fprintf(&b, "## Mech\n\n%s\n\n", e.Text)
+		case EntryReasoning:
+			fmt.Fprintf(&b, "<details>\n<summary>Reasoning</summary>\n\n%s\n\n</details>\n\n", e.Text)
 		case EntryTool:
 			fmt.Fprintf(&b, "- **%s** — %s\n", e.Tool, e.Summary)
 		default:
@@ -404,6 +435,8 @@ func templates() []template {
 			"wrong with it, and make it better without breaking what it does."},
 		{"ship", "Take this project from where it is to shipped: fix what is broken, finish what is " +
 			"unfinished, and check the work."},
+		{"draw", "Draw a picture with the draw tool. Choose pixel, svg, png or ascii mode, describe " +
+			"the palette, proportions and composition, save it into the workspace and show the result."},
 	}
 }
 

@@ -20,16 +20,28 @@ redefines them under `html[data-theme="light"]`.
 
 ## Seasonal theming
 
-`html[data-season]` (winter / christmas / spring / summer / autumn, plus
-the Dec 24–27 Christmas override) recolours the lamp and tints the void,
-scrims keep prose readable over bright scenes, and the **pixel-art
-backdrop** (`#seasonBg`, a 320×180 canvas drawn in `app.js` and stretched
-with `image-rendering: pixelated`) sits behind the glass while the hex
-cube field (`#field`) steps aside. Panels/menus/drawer wear the season
-too via `--panel-bg` + accent-edge borders. Settings → Appearance
-toggles it (on by default) and the Season picker forces a preview;
-`?season=spring|off` previews via URL for screenshots. See
-[[Sessions Memory and Rules]] for the Go-side persistence.
+`html[data-season]` carries one of twenty-two themes: `winter`,
+`spring`, `summer`, `autumn`, `newyear`, `orthodoxxmas`, `lunarnewyear`,
+`valentines`, `stpatrick`, `aprilfools`, `easter`, `cincodemayo`,
+`europeday`, `childrensday`, `july4`, `chessday`, `obon`, `memorial911`,
+`halloween`, `stnicholas`, `christmaseve` and `christmas`. `seasonForDate`
+in `app.js` picks the theme in calendar order (Christmas Eve Dec 24,
+Christmas Dec 25–27, New Year Dec 31 & Jan 1, Orthodox Christmas Jan 7,
+Lunar New Year from the 2020–2048 table, movable Easter via computus,
+fixed observances, Obon Aug 13–16, then meteorological seasons as the
+fallback). `memorial911` is intentionally subdued — slate tint, deeper
+scrims and no titlebar ornament.
+
+`html[data-season]` recolours the lamp and tints the void, scrims keep
+prose readable over bright scenes, and the **pixel-art backdrop**
+(`#seasonBg`, a 320×180 canvas drawn in `app.js` and stretched with
+`image-rendering: pixelated`) sits behind the glass while the hex cube
+field (`#field`) steps aside. Panels/menus/drawer wear the season too via
+`--panel-bg` + accent-edge borders. Settings → Appearance toggles it (on
+by default) and the Season picker forces any of the themes; `?season=spring`
+or `?season=off` previews via URL for screenshots. See
+[[Sessions Memory and Rules]] for the Go-side persistence; `Clamp` in
+`settings.go` accepts the same key list plus `auto`.
 
 ## Rendering model
 
@@ -48,7 +60,7 @@ toggles it (on by default) and the Season picker forces a preview;
 |---|---|
 | `#sky` | fixed starfield behind the window (round stars, occasional meteor in the margins) |
 | `#field` | in-glass hex-cube hologram + dot field + scan sweep (steps aside in a season) |
-| `#seasonBg` | seasonal pixel-art scenes: snow/pines/cabin, cabin interior at Christmas, sakura+torii+pagoda, beach, maples — stepped ~9fps like real pixel art |
+| `#seasonBg` | 22 seasonal pixel-art scenes (four seasons plus holiday/observance calendar), stepped ~9fps like real pixel art: revamped winter aurora cabin, Christmas cabin interior, sakura pond + torii, beach + lighthouse, maples + hay bale, plus bespoke scenes per theme |
 
 ## Overlays
 

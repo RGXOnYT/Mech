@@ -443,6 +443,24 @@ func (a *App) act(req actReq) mech.Snapshot {
 			// The tab menu's delete: the same two-step as Ctrl+W, so a
 			// session holding unsent text is never thrown away silently.
 			cmds = app.CloseSession(req.Value, false)
+		case "fork":
+			cmds = app.ForkSession(req.Value, false)
+		case "duplicate":
+			cmds = app.ForkSession(req.Value, true)
+		case "delete-saved":
+			if err := mech.DeleteSavedSession(req.Value); err != nil {
+				app.SetStatus("Saved sessions: " + err.Error())
+			} else {
+				app.SetStatus("Deleted saved conversation")
+			}
+		case "always-allow":
+			cmds = app.ApproveAlways()
+		case "reset-settings":
+			if err := app.ResetSettings(); err != nil {
+				app.SetStatus("Settings: " + err.Error())
+			}
+		case "export":
+			cmds = app.ExportSession(req.Value, req.Text)
 		case "search":
 			app.SetSearch(req.Value)
 		case "draft":

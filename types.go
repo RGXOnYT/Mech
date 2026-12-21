@@ -137,6 +137,9 @@ const (
 	EntryTool
 	EntrySystem
 	EntryGoal
+	// EntryReasoning is the model's visible thinking trace, streamed as it
+	// arrives when the provider exposes one. It is never replayed as history.
+	EntryReasoning
 )
 
 // SessionStatus is the coarse state shown in the UI.
@@ -282,6 +285,10 @@ const (
 	// alive — a rate-limit pause before a retry, for instance. It is not
 	// assistant output and must never be labeled as such.
 	EvRunNotice
+	// EvReasoningDelta carries a fragment of the model's reasoning trace
+	// (DeepSeek reasoning_content, OpenRouter reasoning, Anthropic thinking,
+	// Gemini thought parts). It is shown separately from the answer.
+	EvReasoningDelta
 )
 
 // Event is one thing that happened during a run. The runtime publishes these;

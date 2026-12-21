@@ -30,6 +30,16 @@ mutating tool call, inside a workspace sandbox its tools cannot escape.
 - **Agent loop** with streaming, tool rounds, auto-compression, budgets,
   and a retry ladder (1s, 2s, 4s, 8s, 16s, then +1s steps) for transient
   provider failures.
+- **Reasoning streaming:** when a model exposes its thinking
+  (`reasoning_content` / `reasoning` / `thinking` on OpenAI-compatible
+  streams, Anthropic `thinking` blocks, Gemini thought parts), Mech shows it
+  live in a separate collapsible THINK row, never mixed into the answer or
+  replayed as history.
+- **Self-verification:** after a Build run edits files, the harness runs the
+  project's own checks (go vet, tsc, cargo check, ruff) and sends failures
+  back to the model for repair (bounded to two rounds) before the run can
+  finish. Failed tool calls also carry a short recovery hint (wrong path,
+  stale `old_text`, outside sandbox).
 - **Tools:** read/write/edit/multi-edit, unified-diff `patch`, `format_file`,
   search/grep/glob, shell + git, background `process`, `http_request`,
   web search/fetch, screenshots, `todo`, `questionnaire` (structured
@@ -59,14 +69,41 @@ mutating tool call, inside a workspace sandbox its tools cannot escape.
   plugins. The shipped **Roblox Studio** bundle installs 23 Roblox skills
   (vendored from [EL4CTEO/roblox-skills](https://github.com/EL4CTEO/roblox-skills),
   MIT) and the official Roblox Studio MCP server.
+- **Drawing** (`draw` tool, `/templates draw`): renders pictures into the
+  workspace in four modes — `pixel` (a character grid + optional palette or
+  pixel rects rasterized to PNG pixel art), `svg` (rect/circle/ellipse/line/
+  polygon/path/text shapes written as an SVG document), `png` (the same shapes
+  rasterized with the standard library) and `ascii` (plain text or character
+  art saved as `.txt`). Output paths resolve inside the sandbox, and the tool
+  is approval-gated like any other write so the approval band shows a preview
+  before anything is drawn.
 
 ## The UI
 
 Smoked-glass instrument window over a WebView2 surface, polling one JSON
-snapshot. Seasonal pixel-art themes follow the date (Christmas owns
-Dec 24–27) and can be turned off in Settings → Appearance. Ctrl+C copies
-highlighted text; a chime + OS notification fires when a response finishes
-(Settings → "Sound when a response finishes").
+snapshot. Twenty-two seasonal pixel-art themes follow the date — the four
+seasons plus a holiday and observance calendar (New Year, Orthodox
+Christmas, Lunar New Year, Valentine's Day, St. Patrick's Day, Easter,
+April Fools, Cinco de Mayo, Europe Day, Children's Day, Fourth of July,
+International Chess Day, Obon, 9/11 Memorial, Halloween, St. Nicholas,
+Christmas Eve and Christmas) — and can be turned off or previewed in
+Settings → Appearance (`?season=<name>` also previews via URL). Ctrl+C
+copies highlighted text; a chime + OS notification fires when a response
+finishes (Settings → "Sound when a response finishes").
+
+The window also carries a horizontal tab strip under the title bar with its
+own **New tab** button (`#hTabs` / `#hTabAdd`) mirroring the sidebar tabs.
+Right-clicking any tab (sidebar or horizontal) opens the tab menu: Rename,
+Fork into new tab, Duplicate tab (keep draft), Export Markdown/JSON, Copy
+transcript, Close other tabs, Delete. Other quality-of-life touches: pressing
+Enter while a run is streaming queues the next message (with a cancel chip)
+instead of stopping the run, transcript rows have Copy buttons, search
+supports whole-word and regex modes, long transcripts collapse older rows,
+the tool log can expand to every call, the composer has live character/word/
+token stats and an expand toggle (Ctrl+Shift+E), the approval band can wrap
+long lines and offers **Always allow** for a tool, saved conversations show a
+preview and can be deleted from the switcher, and Settings has Reset to
+defaults and keyboard-shortcut help.
 
 ## Configuration
 
@@ -75,6 +112,13 @@ skills, approvals, last provider/model/effort, window size), `memory.md`,
 `AGENTS.md`, `mcp.json`, `plugins.json`, sealed key store, model cache,
 snapshots. Per-project: `AGENTS.md`, `.mech/rules.md`, `.mech/mcp.json`,
 `.mech/plugins.json` in the workspace.
+
+**Proxy:** set `MECH_PROXY` to route provider HTTP traffic through a proxy.
+`on`/`1`/`true`/`yes`/`default` selects the default `http://127.0.0.1:13538`
+— port **MECH** in A1Z26 (M=13, E=5, C=3, H=8 → 13538). A bare port
+(`8080`), `host:port`, or a full URL (`http://…`, `socks5://…`) is also
+accepted; `off`/`0`/`false`/`none`/empty means direct. The current proxy is
+shown in Settings and in the snapshot's `proxy` field.
 
 ## Development
 

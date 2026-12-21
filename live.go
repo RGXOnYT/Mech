@@ -308,7 +308,7 @@ func NewLiveRuntime(keys map[ProviderID]string, preset ProviderID, model string,
 		copied[k] = v
 	}
 	rt := &LiveRuntime{
-		http:   &http.Client{Timeout: 5 * time.Minute},
+		http:   NewHTTPClient(5 * time.Minute),
 		keys:   copied,
 		target: LiveTarget{Preset: preset, Model: model, Effort: effort},
 		// Generous buffer: a fast stream emits a delta per token chunk and
@@ -741,6 +741,13 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 	if mode == ModeAsk {
 		outcome = OutcomeAsk
 	}
+	// The verification gate tracks what this run changed and what the last
+	// check said, so a build run cannot report done on broken code silently.
+	verifyRounds := 0
+	var changed []string
+	seenPath := map[string]bool{}
+	lastCheck := ""
+	checksFailing := false
 
 	for round := 0; round <= MaxToolRounds; round++ {
 		if isCancelled(cancelled) {
@@ -757,9 +764,13 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 		}
 		job := BuildJobWithImages(t.Preset, baseURLFor(t.Preset), t.Model, t.Effort, mode, prompt, history, followups, roundImages)
 		// Streamed fragments go straight to the transcript as they land;
-		// `streamed` then says the accumulated text must not be re-sent.
-		text, calls, streamed, err := l.postWithRetryDelta(sessionID, taskID, job, t.Preset, cancelled, func(s string) {
+		// `streamed` then says the accumulated text must not be re-sent. The
+		// reasoning trace streams on its own channel so it can never be
+		// mistaken for the answer.
+		reply, err := l.postWithRetryStream(sessionID, taskID, job, t.Preset, cancelled, func(s string) {
 			l.send(Event{Kind: EvAssistantDelta, SessionID: sessionID, TaskID: taskID, Text: s})
+		}, func(s string) {
+			l.send(Event{Kind: EvReasoningDelta, SessionID: sessionID, TaskID: taskID, Text: s})
 		})
 		if err != nil {
 			if isCancelled(cancelled) {
@@ -769,11 +780,55 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 			l.send(Event{Kind: EvRunFailed, SessionID: sessionID, TaskID: taskID, Text: err.Error()})
 			return
 		}
-		if text != "" && !streamed {
+		text, calls := reply.text, reply.calls
+		if reply.reasoning != "" && !reply.reasoningStreamed {
+			l.send(Event{Kind: EvReasoningDelta, SessionID: sessionID, TaskID: taskID, Text: reply.reasoning})
+		}
+		if text != "" && !reply.streamed {
 			l.send(Event{Kind: EvAssistantDelta, SessionID: sessionID, TaskID: taskID, Text: text})
 		}
 
 		if len(calls) == 0 {
+			// Verification gate: a build run that changed files does not get
+			// to call itself finished until the project's own checks pass.
+			// Failures go back to the model as a follow-up turn, bounded by
+			// MaxVerifyRounds and by the remaining tool-round budget.
+			if mode == ModeBuild && len(changed) > 0 && verifyRounds < MaxVerifyRounds && round < MaxToolRounds {
+				report := lastCheck
+				if report == "" {
+					l.send(Event{Kind: EvRunNotice, SessionID: sessionID, TaskID: taskID,
+						Text: "Verifying the change with the project's checks"})
+					if l.workspace == nil {
+						report = "No diagnostics available here: no workspace is open."
+					} else if r, derr := l.workspace.Diagnostics(""); derr != nil {
+						report = "Error: " + derr.Error()
+					} else {
+						report = r
+					}
+					if isCancelled(cancelled) {
+						l.send(Event{Kind: EvRunFailed, SessionID: sessionID, TaskID: taskID, Text: "run cancelled"})
+						return
+					}
+				}
+				if diagnosticsFailed(report) {
+					checksFailing = true
+					if !mentionsChangedFile(report, changed) {
+						l.send(Event{Kind: EvRunNotice, SessionID: sessionID, TaskID: taskID,
+							Text: "Project checks report failures outside the files this run changed; leaving them alone"})
+					} else {
+						verifyRounds++
+						l.send(Event{Kind: EvRunNotice, SessionID: sessionID, TaskID: taskID,
+							Text: fmt.Sprintf("Project checks failed; sending the output back to the model to fix (%d of %d)",
+								verifyRounds, MaxVerifyRounds)})
+						followups = append(followups, verificationFollowup(t.Preset, report))
+						continue
+					}
+				} else if !strings.Contains(report, "No diagnostics available") {
+					checksFailing = false
+					l.send(Event{Kind: EvRunNotice, SessionID: sessionID, TaskID: taskID,
+						Text: "Project checks passed"})
+				}
+			}
 			// Never overwrite a denial: the model wrapping up normally after a
 			// rejected call is still a denied run, not a clean completion.
 			if mode == ModeBuild && outcome != OutcomeDenied {
@@ -863,30 +918,62 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 			l.send(Event{Kind: EvToolStarted, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name})
 			out := l.executeTool(sessionID, taskID, call, cancelled)
 			out = defaultPlugins.AfterTool(call, out)
+			if out.Success {
+				if mutatesWorkspace(call) {
+					for _, p := range changedPaths(call) {
+						if p != "" && !seenPath[p] {
+							seenPath[p] = true
+							changed = append(changed, p)
+						}
+					}
+					// Any edit makes an earlier check stale.
+					lastCheck = ""
+				}
+				if call.Name == "diagnostics" && len(changed) > 0 {
+					lastCheck = out.Detail
+				}
+			} else if hint := toolHint(call, out.Detail); hint != "" && !strings.Contains(out.Detail, hint) {
+				out.Detail = strings.TrimRight(out.Detail, "\n") + "\n" + hint
+			}
 			l.send(Event{Kind: EvToolOutput, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name, Text: out.Detail})
 			l.send(Event{Kind: EvToolFinished, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name, Summary: out.Summary, Success: out.Success})
 			followups = append(followups, toolResultMessage(t.Preset, call, out.Detail))
 		}
 	}
 
+	if checksFailing {
+		l.send(Event{Kind: EvRunNotice, SessionID: sessionID, TaskID: taskID,
+			Text: "Run ended with project checks still failing; the failures were not fixed"})
+	}
 	l.send(Event{Kind: EvRunFinished, SessionID: sessionID, TaskID: taskID, Outcome: string(outcome)})
 }
 
+// chatResult is one parsed provider reply: the visible answer, the model's
+// reasoning trace (when the provider exposed one), and any tool calls.
+// streamed says the text was already forwarded to onDelta; reasoningStreamed
+// says the same for onReasoning, so callers do not send either twice.
+type chatResult struct {
+	text              string
+	reasoning         string
+	calls             []ToolCall
+	streamed          bool
+	reasoningStreamed bool
+}
+
 // post issues one chat request and parses the reply. For a streaming
-// OpenAI-compatible job, text fragments are forwarded to onDelta as they
-// arrive and streamed reports whether the reply came that way (so the
-// caller does not re-send the accumulated text).
-func (l *LiveRuntime) post(job ChatJob, preset ProviderID, onDelta func(string)) (string, []ToolCall, bool, error) {
+// OpenAI-compatible job, text fragments are forwarded to onDelta and reasoning
+// fragments to onReasoning as they arrive.
+func (l *LiveRuntime) post(job ChatJob, preset ProviderID, onDelta, onReasoning func(string)) (chatResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	body, err := json.Marshal(job.Body)
 	if err != nil {
-		return "", nil, false, fmt.Errorf("could not encode request: %w", err)
+		return chatResult{}, fmt.Errorf("could not encode request: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, job.URL, bytes.NewReader(body))
 	if err != nil {
-		return "", nil, false, fmt.Errorf("bad request url: %w", err)
+		return chatResult{}, fmt.Errorf("bad request url: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range job.Headers {
@@ -917,55 +1004,66 @@ func (l *LiveRuntime) post(job ChatJob, preset ProviderID, onDelta func(string))
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return "", nil, false, &apiError{provider: preset, message: err.Error(), network: true}
+		return chatResult{}, &apiError{provider: preset, message: err.Error(), network: true}
 	}
 	defer resp.Body.Close()
 	l.captureRate(resp.Header)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		return "", nil, false, &apiError{
+		return chatResult{}, &apiError{
 			provider:   preset,
 			status:     resp.StatusCode,
 			message:    providerMessage(raw),
 			retryAfter: retryAfter(resp.Header),
 		}
 	}
-	if job.Stream && preset.Protocol() == ProtoOpenAI {
-		return l.postStream(resp, preset, onDelta)
+	if job.Stream {
+		return l.postStream(resp, preset, onDelta, onReasoning)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return "", nil, false, fmt.Errorf("%s returned an unreadable body", preset.Label())
+		return chatResult{}, fmt.Errorf("%s returned an unreadable body", preset.Label())
 	}
-	text, calls, ok := parseReply(preset, raw)
+	text, reasoning, calls, ok := parseReplyFull(preset, raw)
 	if !ok {
 		// Some providers answer 200 with an error object when the chosen model
 		// cannot be reached. That sentence is the only useful part.
 		if msg := providerMessage(raw); msg != "" {
-			return "", nil, false, &apiError{provider: preset, message: msg}
+			return chatResult{}, &apiError{provider: preset, message: msg}
 		}
 		// Otherwise the body held no content and no error sentence: a short
 		// excerpt says why, instead of a bare "no usable content".
-		return "", nil, false, &apiError{provider: preset, message: "no usable content in the reply: " + bodySnippet(raw), empty: true}
+		return chatResult{}, &apiError{provider: preset, message: "no usable content in the reply: " + bodySnippet(raw), empty: true}
 	}
-	return text, calls, false, nil
+	return chatResult{text: text, reasoning: reasoning, calls: calls}, nil
 }
 
-// postStream consumes one SSE reply, forwarding text fragments to onDelta
-// as they arrive. A provider that ignores stream:true and answers plain
-// JSON falls back to the buffered parse. A stream that dies after text
-// already reached the transcript is a partial error: retrying it would
-// print the answer twice.
-func (l *LiveRuntime) postStream(resp *http.Response, preset ProviderID, onDelta func(string)) (string, []ToolCall, bool, error) {
+// postStream consumes one SSE reply, forwarding text fragments to onDelta and
+// reasoning fragments to onReasoning as they arrive. A provider that ignores
+// stream:true and answers plain JSON falls back to the buffered parse. A
+// stream that dies after text already reached the transcript is a partial
+// error: retrying it would print the answer twice.
+func (l *LiveRuntime) postStream(resp *http.Response, preset ProviderID, onDelta, onReasoning func(string)) (chatResult, error) {
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4<<20)
-	acc := &streamAccum{tools: map[int]*streamToolAccum{}}
+	var acc streamReader
+	switch preset.Protocol() {
+	case ProtoAnthropic:
+		acc = &anthropicStream{}
+	case ProtoGemini:
+		acc = &geminiStream{}
+	default:
+		acc = &streamAccum{tools: map[int]*streamToolAccum{}}
+	}
 	var fallback strings.Builder
 	sawData, sawDone := false, false
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, ":") {
 			continue // blank separator or SSE comment (e.g. OpenRouter keepalives)
+		}
+		if strings.HasPrefix(line, "event:") || strings.HasPrefix(line, "id:") || strings.HasPrefix(line, "retry:") {
+			continue // SSE metadata; Anthropic repeats the event name in data.type
 		}
 		if strings.HasPrefix(line, "data:") {
 			sawData = true
@@ -974,37 +1072,45 @@ func (l *LiveRuntime) postStream(resp *http.Response, preset ProviderID, onDelta
 				sawDone = true
 				break
 			}
-			acc.feed(payload, onDelta)
+			acc.feed(payload, onDelta, onReasoning)
 			continue
 		}
 		fallback.WriteString(line)
 	}
-	if acc.errText != "" {
-		return "", nil, sawData, &apiError{provider: preset, message: acc.errText, partial: acc.chunks > 0}
+	// Flush the DSML filter's held-back tail so the returned text matches
+	// what was streamed to the transcript.
+	acc.finish(onDelta)
+	if msg := acc.errMessage(); msg != "" {
+		return chatResult{}, &apiError{provider: preset, message: msg, partial: acc.chunkCount() > 0}
 	}
-	if scanErr := scanner.Err(); scanErr != nil && sawData && acc.chunks > 0 {
-		return "", nil, true, &apiError{provider: preset, message: "stream interrupted: " + scanErr.Error(), partial: true}
+	if scanErr := scanner.Err(); scanErr != nil && sawData && acc.chunkCount() > 0 {
+		return chatResult{}, &apiError{provider: preset, message: "stream interrupted: " + scanErr.Error(), partial: true}
 	}
 	if !sawData {
 		raw := []byte(fallback.String())
-		text, calls, ok := parseReply(preset, raw)
+		text, reasoning, calls, ok := parseReplyFull(preset, raw)
 		if !ok {
 			if msg := providerMessage(raw); msg != "" {
-				return "", nil, false, &apiError{provider: preset, message: msg}
+				return chatResult{}, &apiError{provider: preset, message: msg}
 			}
-			return "", nil, false, &apiError{provider: preset, message: "no usable content in the reply: " + bodySnippet(raw), empty: true}
+			return chatResult{}, &apiError{provider: preset, message: "no usable content in the reply: " + bodySnippet(raw), empty: true}
 		}
-		return text, calls, false, nil
+		return chatResult{text: text, reasoning: reasoning, calls: calls}, nil
 	}
-	if !sawDone && acc.chunks > 0 {
-		return "", nil, true, &apiError{provider: preset, message: "stream ended before completion", partial: true}
+	if !sawDone && !acc.done() && acc.chunkCount() > 0 {
+		return chatResult{}, &apiError{provider: preset, message: "stream ended before completion", partial: true}
 	}
-	text := strings.TrimSpace(acc.text.String())
-	calls := acc.calls()
+	text, reasoning, calls := acc.result()
 	if text == "" && len(calls) == 0 {
-		return "", nil, true, &apiError{provider: preset, message: "no usable content in the reply", empty: true}
+		return chatResult{}, &apiError{provider: preset, message: "no usable content in the reply", empty: true}
 	}
-	return text, calls, true, nil
+	return chatResult{
+		text:              text,
+		reasoning:         reasoning,
+		calls:             calls,
+		streamed:          true,
+		reasoningStreamed: onReasoning != nil && reasoning != "",
+	}, nil
 }
 
 // bodySnippet is a short, single-line excerpt of a provider body, for the
@@ -1058,7 +1164,9 @@ func (l *LiveRuntime) postWithRetry(sessionID, taskID string, job ChatJob, prese
 
 // postWithRetryDelta is postWithRetry with live text forwarding: onDelta
 // receives each streamed fragment as it lands, and the returned streamed
-// flag says the text already went out (callers must not send it again).
+// flag says the text already went out (callers must not send it again). The
+// reasoning trace is discarded; the run path uses postWithRetryStream so it
+// can show it live.
 // retryDelay is the wait before the next try within one request: the
 // attempt-th rung of 1s, 2s, 4s, 8s, 16s (×base), then +1s steps — 17s,
 // 18s, 19s… — instead of doubling forever into minutes of dead air.
@@ -1076,16 +1184,25 @@ func retryDelay(attempt int, base time.Duration) time.Duration {
 }
 
 func (l *LiveRuntime) postWithRetryDelta(sessionID, taskID string, job ChatJob, preset ProviderID, cancelled <-chan struct{}, onDelta func(string)) (string, []ToolCall, bool, error) {
+	reply, err := l.postWithRetryStream(sessionID, taskID, job, preset, cancelled, onDelta, nil)
+	return reply.text, reply.calls, reply.streamed, err
+}
+
+// postWithRetryStream is postWithRetry with live forwarding: onDelta receives
+// each streamed text fragment and onReasoning each reasoning fragment as it
+// lands. The returned reply says which parts already went out, so callers do
+// not send them twice.
+func (l *LiveRuntime) postWithRetryStream(sessionID, taskID string, job ChatJob, preset ProviderID, cancelled <-chan struct{}, onDelta, onReasoning func(string)) (chatResult, error) {
 	job = l.cappedJob(job)
 	shrinks := 0
 	waits := 0
 	for attempt := 1; ; attempt++ {
-		text, calls, streamed, err := l.post(job, preset, onDelta)
+		reply, err := l.post(job, preset, onDelta, onReasoning)
 		if err == nil {
 			sent := requestSize(job)
-			l.addUsage(sessionID, sent, len(text))
-			l.setContext(sessionID, (sent+len(text))/4)
-			return text, calls, streamed, nil
+			l.addUsage(sessionID, sent, len(reply.text))
+			l.setContext(sessionID, (sent+len(reply.text))/4)
+			return reply, nil
 		}
 
 		var ae *apiError
@@ -1115,7 +1232,7 @@ func (l *LiveRuntime) postWithRetryDelta(sessionID, taskID string, job ChatJob, 
 						preset.Label(), waitLabel(creditWait)),
 				})
 				if !sleepOrStop(cancelled, creditWait) {
-					return "", nil, false, errCancelled
+					return chatResult{}, errCancelled
 				}
 				continue
 			}
@@ -1153,7 +1270,7 @@ func (l *LiveRuntime) postWithRetryDelta(sessionID, taskID string, job ChatJob, 
 					// The provider named a pause this run will not hold; the
 					// reset time is more useful than another request.
 					l.block(wait, ae.message)
-					return "", nil, false, fmt.Errorf("%w (the provider asked for a %s pause)", err, waitLabel(wait))
+					return chatResult{}, fmt.Errorf("%w (the provider asked for a %s pause)", err, waitLabel(wait))
 				}
 			}
 			if wait <= 0 {
@@ -1169,13 +1286,13 @@ func (l *LiveRuntime) postWithRetryDelta(sessionID, taskID string, job ChatJob, 
 				}
 				l.block(cool, ae.message)
 			}
-			return "", nil, false, err
+			return chatResult{}, err
 		}
 		/* The cap covers waits the provider asked for, not our own ladder:
 		   sleeping through someone else's daily limit is a hang, sleeping
 		   17s on our own ladder is the retry policy working as set. */
 		if isAPI && ae.retryAfter > 0 && wait > maxRetryWait {
-			return "", nil, false, fmt.Errorf("%w (the provider asked for a %s pause)", err, waitLabel(wait))
+			return chatResult{}, fmt.Errorf("%w (the provider asked for a %s pause)", err, waitLabel(wait))
 		}
 
 		l.send(Event{
@@ -1184,7 +1301,7 @@ func (l *LiveRuntime) postWithRetryDelta(sessionID, taskID string, job ChatJob, 
 				err.Error(), waitLabel(wait), attempt+1, limit),
 		})
 		if !sleepOrStop(cancelled, wait) {
-			return "", nil, false, errCancelled
+			return chatResult{}, errCancelled
 		}
 	}
 }

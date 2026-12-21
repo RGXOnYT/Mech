@@ -66,8 +66,21 @@ func TestSeasonalThemesDefaultOnAndStayOff(t *testing.T) {
 	if got := LoadSettings(); got.SeasonalThemes || got.SeasonOverride != "spring" {
 		t.Fatalf("explicit off = %v/%q, want false/spring", got.SeasonalThemes, got.SeasonOverride)
 	}
+	// Every theme the front end can draw survives Clamp, including the
+	// newer holiday and observance scenes.
+	for _, season := range []string{
+		"auto", "winter", "spring", "summer", "autumn",
+		"newyear", "orthodoxxmas", "lunarnewyear", "valentines", "stpatrick",
+		"aprilfools", "easter", "cincodemayo", "europeday", "childrensday",
+		"july4", "chessday", "obon", "memorial911", "halloween",
+		"stnicholas", "christmaseve", "christmas",
+	} {
+		if got := (Settings{Version: settingsVersion, SeasonOverride: season}).Clamp(); got.SeasonOverride != season {
+			t.Fatalf("valid override %q normalized to %q, want unchanged", season, got.SeasonOverride)
+		}
+	}
 	// A bogus override names no season the front end can draw.
-	if got := (Settings{Version: settingsVersion, SeasonOverride: "halloween"}).Clamp(); got.SeasonOverride != "auto" {
+	if got := (Settings{Version: settingsVersion, SeasonOverride: "festivus"}).Clamp(); got.SeasonOverride != "auto" {
 		t.Fatalf("bogus override normalized to %q, want auto", got.SeasonOverride)
 	}
 }

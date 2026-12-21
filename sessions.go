@@ -116,6 +116,9 @@ type SavedSessionInfo struct {
 	Updated time.Time `json:"updated"`
 	Count   int       `json:"count"`
 	Draft   bool      `json:"draft"`
+	// Preview is the first user message (or the goal), trimmed, so the
+	// switcher can show what a saved conversation was about.
+	Preview string `json:"preview,omitempty"`
 }
 
 // SavedSessionList summarises the saved conversations in /resume order. The
@@ -133,9 +136,30 @@ func SavedSessionList() []SavedSessionInfo {
 			Updated: s.Updated,
 			Count:   len(s.Transcript),
 			Draft:   strings.TrimSpace(s.Draft) != "",
+			Preview: savedPreview(s),
 		})
 	}
 	return out
+}
+
+// savedPreview picks a short one-line glimpse of a saved conversation.
+func savedPreview(s savedSession) string {
+	text := ""
+	for _, e := range s.Transcript {
+		if e.Kind == EntryUser && strings.TrimSpace(e.Text) != "" {
+			text = e.Text
+			break
+		}
+	}
+	if text == "" {
+		text = s.Goal
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	rs := []rune(text)
+	if len(rs) > 110 {
+		text = string(rs[:110]) + "…"
+	}
+	return text
 }
 
 // Resume opens a saved session as a new tab, with its transcript restored.
@@ -307,6 +331,38 @@ func SavedSessionLines() []string {
 			" ("+itoa(len(s.Transcript))+" messages)"))
 	}
 	return out
+}
+
+// DeleteSavedSession removes one saved conversation from disk by its stable
+// id. Open tabs are unaffected: closing a tab is what removes it from the
+// workbench, while this is the switcher's "forget this saved copy".
+func DeleteSavedSession(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("no saved conversation id")
+	}
+	saved := LoadSessions()
+	out := make([]savedSession, 0, len(saved))
+	found := false
+	for _, s := range saved {
+		if s.ID == id {
+			found = true
+			continue
+		}
+		out = append(out, s)
+	}
+	if !found {
+		return fmt.Errorf("that saved conversation is gone")
+	}
+	body, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := sessionsPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, body, 0o600)
 }
 
 // SearchSavedSessions is the session_search tool's engine (Hermes-style):

@@ -201,7 +201,7 @@ code {
   justify-self: stretch;
   min-height: 0;
   display: grid;
-  grid-template-rows: var(--title-h) minmax(0, 1fr) var(--status-h);
+  grid-template-rows: var(--title-h) auto minmax(0, 1fr) var(--status-h);
   border-radius: 0;
   overflow: hidden;
 
@@ -256,6 +256,7 @@ code {
   opacity: .70;
 }
 .app > .titlebar,
+.app > .tabbar,
 .app > .work,
 .app > .statusbar {
   position: relative;
@@ -913,6 +914,47 @@ code {
 }
 .row--system .gutter__role { color: var(--mute); }
 
+/* Reasoning trace: dim, monospace, collapsible, open while it streams. */
+.row--reasoning .gutter__role { color: var(--faint); }
+.row--reasoning .body { padding-top: 0; }
+.reasoning-head { display: flex; align-items: center; gap: var(--sp-2); }
+.reasoning-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 3px var(--sp-2);
+  border-radius: var(--r-2);
+  background: transparent;
+  border: 1px solid transparent;
+  font-family: var(--mono);
+  font-size: var(--fs-3);
+  color: var(--mute);
+  cursor: pointer;
+}
+.reasoning-line:hover { background: var(--panel-fill); border-color: var(--line-1); color: var(--slate); }
+.reasoning-line .chev { color: var(--faint); transition: transform var(--t-base) var(--ease); }
+.reasoning-line[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.reasoning-line .name { font-weight: 600; letter-spacing: .04em; }
+.reasoning-line .meta { color: var(--faint); font-size: var(--fs-4); }
+.reasoning-head .copy-btn { margin-left: auto; }
+.row--reasoning:hover .copy-btn { opacity: 1; }
+.reasoning-out {
+  margin: 4px 0 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-left: 2px solid var(--line-2);
+  font-family: var(--mono);
+  font-size: var(--fs-3);
+  line-height: 1.55;
+  color: var(--mute);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.reasoning-out[hidden] { display: none; }
+body.compact .reasoning-out { font-size: var(--fs-4); line-height: 1.45; max-height: 220px; }
+html[data-theme="light"] .reasoning-out { color: var(--slate); border-left-color: var(--line-3); }
+
 .thinking {
   display: inline-flex;
   align-items: center;
@@ -1176,7 +1218,7 @@ code {
 .composer {
   position: relative;
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto auto;
   align-items: end;
   gap: var(--sp-3);
   width: min(calc(100% - 48px), 860px);
@@ -1765,6 +1807,8 @@ body[data-overlay="confirm"] #ovConfirm .panel {
   min-width: 92px;
 }
 .cmdlist .desc { font-size: var(--fs-2); color: var(--slate); }
+.cmdlist .desc-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.cmdlist .desc-col .desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .help-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-5); }
 .help-grid dl {
@@ -2553,12 +2597,14 @@ html[data-theme="light"] .live.offline { background: rgba(16, 24, 32, .04); }
 /* ── Seasonal pixel themes ───────────────────────────────────────────────
    Direction unchanged — smoked-glass instrument, mono readouts — but the
    deep field behind the glass is now a 320×180 pixel-art scene (#seasonBg,
-   drawn in app.js) and the single lamp takes the season's colour. Winter
-   snow, Christmas on Dec 24–27, sakura spring, summer, autumn leaves.
-   The accent itself is set inline by app.js while a season is active, so
-   these rules only carry what CSS owns: the void, the scrims that keep
-   prose readable over bright scenes, and each season's small signature
-   (garland lights at Christmas, sakura dots in spring).             */
+   drawn in app.js) and the single lamp takes the season's colour. Twenty-
+   two scenes cover the four seasons plus the holiday and observance
+   calendar; every date rule lives in app.js. The accent itself is set
+   inline by app.js while a season is active, so these rules only carry
+   what CSS owns: the void, the scrims that keep prose readable over bright
+   scenes, and each season's small signature (garland lights at Christmas,
+   sakura dots in spring). The 9/11 Memorial theme stays deliberately
+   muted: slate tint, deeper scrims, no titlebar ornament.               */
 
 #seasonBg {
   position: absolute;
@@ -2685,6 +2731,273 @@ html[data-season="autumn"] body {
 }
 html[data-season="autumn"] .main {
   background: radial-gradient(120% 80% at 50% 0%, rgba(22, 10, 4, .36), rgba(12, 6, 2, .64) 100%);
+}
+
+html[data-season="newyear"] { --void: #0a0a1a; --panel-bg: rgba(10, 10, 26, .92); }
+html[data-season="newyear"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(251, 191, 36, .14), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(139, 92, 246, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="newyear"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(8, 8, 20, .38), rgba(5, 5, 14, .66) 100%);
+}
+html[data-season="newyear"] .titlebar { position: relative; }
+html[data-season="newyear"] .titlebar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 5px; pointer-events: none;
+  background:
+    radial-gradient(circle at 5px 3px, rgba(253, 224, 71, .95) 1.7px, transparent 2.3px),
+    radial-gradient(circle at 23px 3px, rgba(196, 181, 253, .75) 1.4px, transparent 2px),
+    radial-gradient(circle at 41px 3px, rgba(251, 191, 36, .8) 1.6px, transparent 2.2px);
+  background-size: 54px 5px; background-repeat: repeat-x; opacity: .8;
+}
+
+html[data-season="orthodoxxmas"] { --void: #0d0a14; --panel-bg: rgba(16, 12, 22, .92); }
+html[data-season="orthodoxxmas"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(245, 158, 11, .14), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(147, 197, 253, .08), transparent 64%),
+    var(--void);
+}
+html[data-season="orthodoxxmas"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(12, 8, 18, .36), rgba(7, 5, 11, .64) 100%);
+}
+
+html[data-season="lunarnewyear"] { --void: #1a0408; --panel-bg: rgba(28, 6, 10, .92); }
+html[data-season="lunarnewyear"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(220, 38, 38, .16), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(251, 191, 36, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="lunarnewyear"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(24, 5, 8, .38), rgba(13, 3, 5, .66) 100%);
+}
+html[data-season="lunarnewyear"] .titlebar { position: relative; }
+html[data-season="lunarnewyear"] .titlebar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 5px; pointer-events: none;
+  background:
+    radial-gradient(circle at 4px 3px, rgba(239, 68, 68, .95) 1.9px, transparent 2.5px),
+    radial-gradient(circle at 22px 3px, rgba(253, 224, 71, .9) 1.5px, transparent 2.1px),
+    radial-gradient(circle at 40px 3px, rgba(220, 38, 38, .85) 1.7px, transparent 2.3px);
+  background-size: 52px 5px; background-repeat: repeat-x; opacity: .85;
+}
+
+html[data-season="valentines"] { --void: #1c0716; --panel-bg: rgba(30, 8, 22, .92); }
+html[data-season="valentines"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(255, 77, 109, .14), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(249, 168, 212, .09), transparent 64%),
+    var(--void);
+}
+html[data-season="valentines"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(26, 6, 18, .34), rgba(14, 3, 10, .62) 100%);
+}
+html[data-season="valentines"] .titlebar { position: relative; }
+html[data-season="valentines"] .titlebar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 5px; pointer-events: none;
+  background:
+    radial-gradient(circle at 6px 3px, rgba(255, 143, 163, .95) 1.7px, transparent 2.3px),
+    radial-gradient(circle at 24px 3px, rgba(255, 77, 109, .75) 1.4px, transparent 2px),
+    radial-gradient(circle at 42px 3px, rgba(255, 194, 209, .85) 1.6px, transparent 2.2px);
+  background-size: 54px 5px; background-repeat: repeat-x; opacity: .8;
+}
+
+html[data-season="stpatrick"] { --void: #04150d; --panel-bg: rgba(6, 22, 14, .92); }
+html[data-season="stpatrick"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(74, 222, 128, .14), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(16, 185, 129, .09), transparent 64%),
+    var(--void);
+}
+html[data-season="stpatrick"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(4, 18, 11, .36), rgba(2, 10, 6, .64) 100%);
+}
+html[data-season="stpatrick"] .titlebar { position: relative; }
+html[data-season="stpatrick"] .titlebar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 5px; pointer-events: none;
+  background:
+    radial-gradient(circle at 5px 3px, rgba(74, 222, 128, .9) 1.8px, transparent 2.4px),
+    radial-gradient(circle at 22px 3px, rgba(253, 224, 71, .7) 1.4px, transparent 2px),
+    radial-gradient(circle at 40px 3px, rgba(34, 197, 94, .8) 1.6px, transparent 2.2px);
+  background-size: 54px 5px; background-repeat: repeat-x; opacity: .75;
+}
+
+html[data-season="aprilfools"] { --void: #06181d; --panel-bg: rgba(7, 24, 30, .92); }
+html[data-season="aprilfools"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(34, 211, 238, .13), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(253, 224, 71, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="aprilfools"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(5, 20, 25, .34), rgba(3, 12, 16, .62) 100%);
+}
+
+html[data-season="easter"] { --void: #1b1230; --panel-bg: rgba(26, 17, 42, .92); }
+html[data-season="easter"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(192, 132, 252, .14), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(253, 230, 138, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="easter"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(22, 14, 36, .34), rgba(12, 7, 22, .62) 100%);
+}
+html[data-season="easter"] .titlebar { position: relative; }
+html[data-season="easter"] .titlebar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 5px; pointer-events: none;
+  background:
+    radial-gradient(circle at 5px 3px, rgba(249, 168, 212, .9) 1.7px, transparent 2.3px),
+    radial-gradient(circle at 23px 3px, rgba(253, 230, 138, .85) 1.5px, transparent 2.1px),
+    radial-gradient(circle at 41px 3px, rgba(167, 243, 208, .85) 1.7px, transparent 2.3px);
+  background-size: 54px 5px; background-repeat: repeat-x; opacity: .8;
+}
+
+html[data-season="cincodemayo"] { --void: #1f0a16; --panel-bg: rgba(32, 10, 20, .92); }
+html[data-season="cincodemayo"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(232, 62, 140, .14), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(251, 191, 36, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="cincodemayo"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(28, 8, 16, .35), rgba(16, 4, 9, .63) 100%);
+}
+
+html[data-season="europeday"] { --void: #04102a; --panel-bg: rgba(5, 15, 36, .92); }
+html[data-season="europeday"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(59, 130, 246, .16), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(253, 224, 71, .08), transparent 64%),
+    var(--void);
+}
+html[data-season="europeday"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(4, 12, 30, .34), rgba(2, 7, 19, .62) 100%);
+}
+
+html[data-season="childrensday"] { --void: #082030; --panel-bg: rgba(8, 30, 44, .92); }
+html[data-season="childrensday"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(56, 189, 248, .14), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(253, 224, 71, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="childrensday"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(6, 24, 36, .38), rgba(4, 15, 23, .68) 100%);
+}
+html[data-season="childrensday"] .side {
+  background: linear-gradient(180deg, rgba(6, 24, 36, .64), rgba(6, 24, 36, .74));
+}
+
+html[data-season="july4"] { --void: #050b1e; --panel-bg: rgba(7, 12, 34, .92); }
+html[data-season="july4"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(96, 165, 250, .14), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(239, 68, 68, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="july4"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(5, 10, 26, .36), rgba(3, 6, 16, .64) 100%);
+}
+html[data-season="july4"] .titlebar { position: relative; }
+html[data-season="july4"] .titlebar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 5px; pointer-events: none;
+  background:
+    radial-gradient(circle at 5px 3px, rgba(248, 250, 252, .9) 1.7px, transparent 2.3px),
+    radial-gradient(circle at 23px 3px, rgba(239, 68, 68, .9) 1.7px, transparent 2.3px),
+    radial-gradient(circle at 41px 3px, rgba(96, 165, 250, .9) 1.7px, transparent 2.3px);
+  background-size: 54px 5px; background-repeat: repeat-x; opacity: .8;
+}
+
+html[data-season="chessday"] { --void: #140d08; --panel-bg: rgba(20, 13, 9, .92); }
+html[data-season="chessday"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(212, 163, 115, .14), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(180, 83, 9, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="chessday"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(16, 10, 6, .36), rgba(9, 6, 3, .64) 100%);
+}
+
+html[data-season="obon"] { --void: #090b22; --panel-bg: rgba(10, 12, 32, .92); }
+html[data-season="obon"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(129, 140, 248, .13), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(255, 159, 67, .10), transparent 64%),
+    var(--void);
+}
+html[data-season="obon"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(8, 10, 28, .36), rgba(4, 5, 16, .64) 100%);
+}
+
+/* 9/11 Memorial: quiet slate, deeper glass, no ornament or glow. */
+html[data-season="memorial911"] { --void: #060b12; --panel-bg: rgba(8, 13, 21, .94); }
+html[data-season="memorial911"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(148, 163, 184, .10), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(100, 116, 139, .08), transparent 64%),
+    var(--void);
+}
+html[data-season="memorial911"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(6, 10, 16, .42), rgba(3, 6, 10, .72) 100%);
+}
+html[data-season="memorial911"] .side {
+  background: linear-gradient(180deg, rgba(5, 9, 15, .62), rgba(5, 9, 15, .72));
+}
+html[data-season="memorial911"] .titlebar::after { display: none; content: none; }
+
+html[data-season="halloween"] { --void: #0d0618; --panel-bg: rgba(15, 7, 26, .92); }
+html[data-season="halloween"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(168, 85, 247, .13), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(249, 115, 22, .11), transparent 64%),
+    var(--void);
+}
+html[data-season="halloween"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(11, 5, 20, .36), rgba(6, 3, 11, .64) 100%);
+}
+html[data-season="halloween"] .titlebar { position: relative; }
+html[data-season="halloween"] .titlebar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 5px; pointer-events: none;
+  background:
+    radial-gradient(circle at 5px 3px, rgba(249, 115, 22, .9) 1.7px, transparent 2.3px),
+    radial-gradient(circle at 23px 3px, rgba(168, 85, 247, .8) 1.5px, transparent 2.1px),
+    radial-gradient(circle at 41px 3px, rgba(251, 146, 60, .85) 1.7px, transparent 2.3px);
+  background-size: 54px 5px; background-repeat: repeat-x; opacity: .78;
+}
+
+html[data-season="stnicholas"] { --void: #12070a; --panel-bg: rgba(20, 8, 12, .92); }
+html[data-season="stnicholas"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(239, 68, 68, .13), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(251, 191, 36, .09), transparent 64%),
+    var(--void);
+}
+html[data-season="stnicholas"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(16, 6, 9, .36), rgba(9, 3, 5, .64) 100%);
+}
+
+html[data-season="christmaseve"] { --void: #070f24; --panel-bg: rgba(8, 15, 34, .92); }
+html[data-season="christmaseve"] body {
+  background:
+    radial-gradient(880px 620px at 16% 6%, rgba(147, 197, 253, .14), transparent 62%),
+    radial-gradient(760px 560px at 86% 96%, rgba(251, 191, 36, .08), transparent 64%),
+    var(--void);
+}
+html[data-season="christmaseve"] .main {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(6, 12, 28, .34), rgba(3, 7, 17, .62) 100%);
+}
+html[data-season="christmaseve"] .titlebar { position: relative; }
+html[data-season="christmaseve"] .titlebar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 5px; pointer-events: none;
+  background:
+    radial-gradient(circle at 5px 3px, rgba(226, 232, 240, .95) 1.6px, transparent 2.2px),
+    radial-gradient(circle at 23px 3px, rgba(147, 197, 253, .85) 1.5px, transparent 2.1px),
+    radial-gradient(circle at 41px 3px, rgba(253, 224, 71, .8) 1.5px, transparent 2.1px);
+  background-size: 54px 5px; background-repeat: repeat-x; opacity: .78;
 }
 
 /* Light theme over a pixel scene: wash the art right down and put the
@@ -3137,6 +3450,202 @@ html[data-theme="light"] .copy-btn { background: rgba(255, 255, 255, .92); }
 .row--tool:hover .copy-btn { opacity: 1; }
 .agent-head .copy-btn { margin-left: auto; }
 .copy-btn--block { display: block; margin: 6px 0 0 auto; }
+
+/* ── QoL batch: horizontal tabs, composer stats, queue, hints ──────────── */
+
+.tabbar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--line-1);
+  background: rgba(255, 255, 255, .018);
+}
+.tabbar__tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tabbar__tabs::-webkit-scrollbar { display: none; }
+.htab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  max-width: 190px;
+  padding: 0 10px;
+  margin: 4px 0;
+  border-radius: var(--r-2) var(--r-2) 0 0;
+  border-bottom: 2px solid transparent;
+  font-family: var(--mono);
+  font-size: var(--fs-3);
+  color: var(--mute);
+  white-space: nowrap;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.htab:hover { color: var(--fog); background: rgba(255, 255, 255, .05); }
+.htab.is-active { color: var(--fog); background: rgba(255, 255, 255, .075); border-bottom-color: var(--accent); }
+.htab__idx { font-size: var(--fs-4); color: var(--faint); font-variant-numeric: tabular-nums; }
+.htab__name { overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+.htab__state { display: grid; place-items: center; }
+.htab__state .ic { width: 11px; height: 11px; }
+.htab[data-status="running"] .htab__state { color: var(--accent); }
+.htab[data-status="needs"] .htab__state { color: var(--warn); }
+.htab[data-status="complete"] .htab__state { color: var(--ok); }
+.htab[data-status="failed"] .htab__state { color: var(--danger); }
+.htab[data-status="idle"] .htab__state { color: var(--faint); }
+.tabbar__add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 24px;
+  margin: 5px 0 5px 8px;
+  padding: 0 9px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--line-2);
+  background: rgba(255, 255, 255, .025);
+  color: var(--slate);
+  font-family: var(--mono);
+  font-size: var(--fs-4);
+  letter-spacing: .04em;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.tabbar__add:hover { color: var(--accent); border-color: var(--accent-edge); background: var(--accent-wash); }
+.tabbar__add .ic { width: 12px; height: 12px; }
+html[data-theme="light"] .tabbar { background: rgba(16, 24, 32, .02); }
+html[data-theme="light"] .htab:hover,
+html[data-theme="light"] .htab.is-active { background: rgba(16, 24, 32, .06); }
+
+.composer__expand {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  margin-bottom: 5px;
+  padding: 0;
+  border-radius: var(--r-1);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mute);
+  font-size: 13px;
+  flex: none;
+}
+.composer__expand:hover { color: var(--fog); background: rgba(255, 255, 255, .06); border-color: var(--line-2); }
+.composer__expand[aria-pressed="true"] { color: var(--accent); border-color: var(--accent-edge); background: var(--accent-wash); }
+
+.queued-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: min(calc(100% - 48px), 860px);
+  margin: 0 auto 6px;
+  padding: 4px 8px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--accent-edge);
+  background: var(--accent-wash);
+  font-family: var(--mono);
+  font-size: var(--fs-4);
+  color: var(--slate);
+}
+.queued-chip[hidden] { display: none !important; }
+.queued-chip__text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queued-chip__cancel {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: var(--mute);
+  font-family: var(--mono);
+  font-size: var(--fs-4);
+  cursor: pointer;
+  padding: 0 2px;
+}
+.queued-chip__cancel:hover { color: var(--danger); }
+
+.search-opts { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin: 0 0 var(--sp-3); font-family: var(--mono); font-size: var(--fs-3); color: var(--mute); }
+.search-opt { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.search-opt input { accent-color: var(--accent); }
+
+.hint-btn {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.hint-btn:hover { color: var(--accent-hi); }
+
+.older-toggle {
+  align-self: center;
+  margin: 0 auto var(--sp-2);
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: rgba(255, 255, 255, .03);
+  color: var(--slate);
+  font-family: var(--mono);
+  font-size: var(--fs-4);
+  cursor: pointer;
+}
+.older-toggle:hover { color: var(--accent-hi); border-color: var(--accent-edge); }
+
+.msg-time { display: block; margin-top: 5px; font-family: var(--mono); font-size: var(--fs-4); color: var(--faint); }
+.msg-time--inline { display: inline; margin: 0; }
+.row--user:hover .copy-btn,
+.row--system:hover .copy-btn { opacity: 1; }
+.row--user .copy-btn,
+.row--system .copy-btn { opacity: .55; }
+.row--user .copy-btn:focus-visible,
+.row--system .copy-btn:focus-visible { opacity: 1; }
+.composer.is-expanded { border-color: var(--accent-edge); }
+.composer.is-expanded textarea { max-height: 340px; }
+html[data-theme="light"] .row--user .copy-btn,
+html[data-theme="light"] .row--system .copy-btn { opacity: .65; }
+.row--system .body { flex-wrap: wrap; align-items: baseline; }
+.row--system .sys-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; }
+.row--system .copy-btn { margin-left: auto; }
+.row--system .msg-time { flex-basis: 100%; }
+.approval.is-wrap .diff { overflow-x: hidden; }
+.approval.is-wrap .dline { width: auto; min-width: 0; white-space: pre-wrap; }
+.approval.is-wrap .dline__text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.row--system .body::before { align-self: flex-start; }
+
+.saved-row-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex: none; }
+.saved-del {
+  appearance: none;
+  border: 1px solid var(--line-2);
+  background: transparent;
+  color: var(--mute);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: var(--fs-4);
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.saved-del:hover { color: var(--danger); border-color: rgba(244, 115, 111, .45); background: var(--danger-wash); }
+.session-preview { display: block; font-size: var(--fs-4); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.cmdlist .session-preview { color: var(--mute); }
+.tabbar__add-label { white-space: nowrap; }
+@media (max-width: 720px) {
+  .tabbar__add-label { display: none; }
+  .tabbar__add { padding: 0 7px; }
+  .htab { max-width: 140px; padding: 0 8px; }
+  .htab__idx { display: none; }
+}
 
 .pick-item .fav-star {
   appearance: none;

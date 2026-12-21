@@ -202,6 +202,25 @@ func (a *App) UpdateSettings(s Settings) error {
 	return nil
 }
 
+// ResetSettings restores the appearance, sound and compression defaults.
+// The workspace, provider choice, skills and approval policy stay put: this
+// is the "I fiddled with the look and want it back" button, not a wipe.
+func (a *App) ResetSettings() error {
+	d := DefaultSettings()
+	s := a.settings
+	s.Theme, s.Accent, s.Compact, s.FontSize, s.Layout = d.Theme, d.Accent, d.Compact, d.FontSize, d.Layout
+	s.SeasonalThemes, s.SeasonOverride = d.SeasonalThemes, d.SeasonOverride
+	s.MusicEnabled, s.MusicVolume, s.Muffle = d.MusicEnabled, d.MusicVolume, d.Muffle
+	s.AutoCompress, s.CompressFloor, s.CompressPctSmall, s.CompressPctMid =
+		d.AutoCompress, d.CompressFloor, d.CompressPctSmall, d.CompressPctMid
+	s.FinishSound = d.FinishSound
+	if err := a.UpdateSettings(s); err != nil {
+		return err
+	}
+	a.status = "Settings reset to defaults"
+	return nil
+}
+
 // MarkSetupDone records that the first-run wizard was completed.
 func (a *App) MarkSetupDone() error {
 	s := a.settings
@@ -991,6 +1010,14 @@ func (a *App) ApplyEvent(e Event) []Command {
 			s.Transcript[n-1].Text += e.Text
 		} else {
 			s.PushEntry(TranscriptEntry{Kind: EntryAssistant, Text: e.Text})
+		}
+	case EvReasoningDelta:
+		// Same merging for the model's reasoning trace: one row per stretch
+		// of thinking, kept separate from the answer.
+		if n := len(s.Transcript); n > 0 && s.Transcript[n-1].Kind == EntryReasoning {
+			s.Transcript[n-1].Text += e.Text
+		} else {
+			s.PushEntry(TranscriptEntry{Kind: EntryReasoning, Text: e.Text})
 		}
 	case EvToolProposed, EvToolStarted, EvApprovalRequired:
 		if e.Kind == EvApprovalRequired {
