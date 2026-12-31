@@ -116,6 +116,8 @@ func toolHint(call ToolCall, detail string) string {
 	switch {
 	case strings.Contains(d, "outside the workspace"):
 		return "Hint: every path must be workspace-relative and stay inside the workspace root."
+	case strings.Contains(d, "not available") || strings.Contains(d, "not an available tool"):
+		return "Hint: use a tool name from the provided tool list exactly as written; do not invent tools."
 	case strings.Contains(d, "old_text was not found"), strings.Contains(d, "old_text is empty"):
 		return "Hint: read the file first; old_text must match the current bytes exactly."
 	case strings.Contains(d, "old_text appears"):

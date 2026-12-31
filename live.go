@@ -686,35 +686,31 @@ func (l *LiveRuntime) StartRun(sessionID, prompt string, mode Mode, history []Tu
 	return taskID, nil
 }
 
-// maybeCompress drops the oldest turns when the context is close to full.
-// The newest turns and the most recent tool round are what a run needs to
-// continue; older prose is the part that can go. It reports what it did in
-// the transcript so a silently shortened conversation is impossible.
-func (l *LiveRuntime) maybeCompress(sessionID, taskID string, history []Turn, followups []any) ([]Turn, []any) {
+// maybeCompress compacts an over-budget run on whole tool rounds, preserving
+// the original operator request and a digest of what was removed. Tool-call and
+// tool-result messages are never split apart, so the next request stays valid
+// for OpenAI, Anthropic and Gemini. It reports what it did in the transcript
+// so a silently shortened conversation is impossible.
+func (l *LiveRuntime) maybeCompress(sessionID, taskID string, preset ProviderID, history []Turn, followups []any, roundStarts []int) ([]Turn, []any, []int) {
 	limit := l.ContextLimit()
 	used := l.ContextUsed(sessionID)
 	if !l.compressionDue(used, limit) {
-		return history, followups
+		return history, followups, roundStarts
 	}
-	keep := MaxHistoryTurns / 2
-	if keep < 2 {
-		keep = 2
+	bounds := append(append([]int{}, roundStarts...), len(followups))
+	res := compactContext(preset, limit, used, history, followups, bounds)
+	if res.droppedTurns == 0 && res.droppedRounds == 0 {
+		return history, followups, roundStarts
 	}
-	if len(history) > keep {
-		history = history[len(history)-keep:]
-	}
-	if len(followups) > 4 {
-		followups = followups[len(followups)-4:]
-	}
-	// The window is smaller now; reflect that immediately so the meter and
-	// the next check do not keep compressing the same run.
+	// Reflect the smaller window immediately so the meter and the next check
+	// do not keep compressing the same run.
 	l.setContext(sessionID, used/2)
 	l.send(Event{
 		Kind: EvRunNotice, SessionID: sessionID, TaskID: taskID,
-		Text: fmt.Sprintf("Context was %d of %d tokens — compressed older turns to keep the run inside the window",
-			used, limit),
+		Text: fmt.Sprintf("Context was %d of %d tokens — summarized %d older turn(s) and %d tool round(s) to keep the run inside the window",
+			used, limit, res.droppedTurns, res.droppedRounds),
 	})
-	return history, followups
+	return res.history, res.followups, res.roundStarts
 }
 
 // run is the agent loop: request -> (tool call? approve, execute, feed back)
@@ -737,6 +733,8 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 	defaultPlugins.Start(l.workspace)
 
 	var followups []any
+	var roundStarts []int
+	guard := newProgressGuard()
 	outcome := OutcomePlan
 	if mode == ModeAsk {
 		outcome = OutcomeAsk
@@ -754,7 +752,7 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 			l.send(Event{Kind: EvRunFailed, SessionID: sessionID, TaskID: taskID, Text: "run cancelled"})
 			return
 		}
-		history, followups = l.maybeCompress(sessionID, taskID, history, followups)
+		history, followups, roundStarts = l.maybeCompress(sessionID, taskID, t.Preset, history, followups, roundStarts)
 		var roundImages []ChatImage
 		if round == 0 {
 			// The first request carries the pictures. Later rounds already
@@ -848,7 +846,12 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 		}
 
 		// Echo the assistant turn, then run each requested tool.
+		roundStarts = append(roundStarts, len(followups))
 		followups = append(followups, toolFollowups(t.Preset, text, calls)...)
+		if warn := guard.round(calls); warn != "" {
+			l.send(Event{Kind: EvRunNotice, SessionID: sessionID, TaskID: taskID, Text: warn})
+			followups = append(followups, noticeMessage(t.Preset, warn))
+		}
 		for _, call := range calls {
 			if isCancelled(cancelled) {
 				l.send(Event{Kind: EvRunFailed, SessionID: sessionID, TaskID: taskID, Text: "run cancelled"})
@@ -865,14 +868,15 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 				}
 				l.send(Event{Kind: EvToolProposed, SessionID: sessionID, TaskID: taskID, CallID: denyID, Tool: call.Name, Summary: summary})
 				l.send(Event{Kind: EvToolFinished, SessionID: sessionID, TaskID: taskID, CallID: denyID, Summary: summary, Success: false})
-				followups = append(followups, toolResultMessage(t.Preset, call,
-					"A plugin denied this tool call ("+why+"). Do not retry it; continue without it or ask what to do instead."))
+				followups = appendToolResult(followups, t.Preset, call,
+					"A plugin denied this tool call ("+why+"). Do not retry it; continue without it or ask what to do instead.")
 				outcome = OutcomeDenied
 				if mode != ModeBuild {
 					outcome = OutcomeAsk
 				}
 				continue
 			}
+			call = normalizeToolCall(call)
 			reason := DescribeTool(call)
 			callID := NewID()
 			l.send(Event{Kind: EvToolProposed, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name, Summary: reason})
@@ -888,8 +892,8 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 					l.send(Event{Kind: EvRunFailed, SessionID: sessionID, TaskID: taskID, Text: "run cancelled"})
 				} else {
 					l.send(Event{Kind: EvToolFinished, SessionID: sessionID, TaskID: taskID, CallID: callID, Summary: "approval timed out; tool not executed", Success: false})
-					followups = append(followups, toolResultMessage(t.Preset, call,
-						"The approval timed out. Do not retry it; continue without it or ask what to do instead."))
+					followups = appendToolResult(followups, t.Preset, call,
+						"The approval timed out. Do not retry it; continue without it or ask what to do instead.")
 					outcome = OutcomeDenied
 					if mode != ModeBuild {
 						outcome = OutcomeAsk
@@ -904,8 +908,8 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 					summary = "denied by approver; tool not executed"
 				}
 				l.send(Event{Kind: EvToolFinished, SessionID: sessionID, TaskID: taskID, CallID: callID, Summary: summary, Success: false})
-				followups = append(followups, toolResultMessage(t.Preset, call,
-					"The operator denied this tool call. Do not retry it; continue without it or ask what to do instead."))
+				followups = appendToolResult(followups, t.Preset, call,
+					"The operator denied this tool call. Do not retry it; continue without it or ask what to do instead.")
 				if res.decision == denied {
 					outcome = OutcomeDenied
 					if mode != ModeBuild {
@@ -915,9 +919,21 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 				continue
 			}
 
+			if warn, blocked := guard.before(call); blocked {
+				l.send(Event{Kind: EvToolFinished, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name, Summary: "blocked: repeated identical call", Success: false})
+				followups = appendToolResult(followups, t.Preset, call, warn)
+				continue
+			}
 			l.send(Event{Kind: EvToolStarted, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name})
 			out := l.executeTool(sessionID, taskID, call, cancelled)
 			out = defaultPlugins.AfterTool(call, out)
+			if warn, stop := guard.after(out.Success); stop {
+				l.send(Event{Kind: EvRunNotice, SessionID: sessionID, TaskID: taskID, Text: warn})
+				l.send(Event{Kind: EvRunFailed, SessionID: sessionID, TaskID: taskID, Text: warn})
+				return
+			} else if warn != "" {
+				out.Detail = strings.TrimRight(out.Detail, "\n") + "\n\n" + warn
+			}
 			if out.Success {
 				if mutatesWorkspace(call) {
 					for _, p := range changedPaths(call) {
@@ -937,7 +953,7 @@ func (l *LiveRuntime) run(sessionID, taskID, prompt string, mode Mode, history [
 			}
 			l.send(Event{Kind: EvToolOutput, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name, Text: out.Detail})
 			l.send(Event{Kind: EvToolFinished, SessionID: sessionID, TaskID: taskID, CallID: callID, Tool: call.Name, Summary: out.Summary, Success: out.Success})
-			followups = append(followups, toolResultMessage(t.Preset, call, out.Detail))
+			followups = appendToolResult(followups, t.Preset, call, out.Detail)
 		}
 	}
 
@@ -1834,14 +1850,14 @@ func (l *LiveRuntime) runOneSubagent(sessionID, taskID string, spec subagentSpec
 			if !SubagentTool(c.Name, write) {
 				// The subagent cannot do what it asked for — a read-only one
 				// trying to write, or either one trying to delegate again.
-				followups = append(followups, toolResultMessage(t.Preset, c,
-					"This subagent may not use "+c.Name+". Report what you found instead."))
+				followups = appendToolResult(followups, t.Preset, c,
+					"This subagent may not use "+c.Name+". Report what you found instead.")
 				continue
 			}
 			out := ExecuteTool(l.workspace, c)
 			used++
 			usedNames = append(usedNames, c.Name)
-			followups = append(followups, toolResultMessage(t.Preset, c, out.Detail))
+			followups = appendToolResult(followups, t.Preset, c, out.Detail)
 		}
 		// A trace of what the subagent is doing, so a long investigation
 		// does not look like a hung run.

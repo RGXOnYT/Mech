@@ -135,11 +135,15 @@ func parseDSMLArgs(body string) map[string]any {
 		attrs := parseDSMLAttrs(rest[:gt])
 		rest = rest[gt+1:]
 		end := strings.Index(rest, dsmlParamClose)
+		var raw string
 		if end < 0 {
-			break
+			// Truncated reply: keep whatever value arrived after the open tag.
+			raw = rest
+			rest = ""
+		} else {
+			raw = rest[:end]
+			rest = rest[end+len(dsmlParamClose):]
 		}
-		raw := rest[:end]
-		rest = rest[end+len(dsmlParamClose):]
 		name := strings.TrimSpace(attrs["name"])
 		if name == "" {
 			continue

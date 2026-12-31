@@ -81,12 +81,12 @@ mutating tool call, inside a workspace sandbox its tools cannot escape.
 ## The UI
 
 Smoked-glass instrument window over a WebView2 surface, polling one JSON
-snapshot. Twenty-two seasonal pixel-art themes follow the date — the four
+snapshot. Twenty-one seasonal pixel-art themes follow the date — the four
 seasons plus a holiday and observance calendar (New Year, Orthodox
 Christmas, Lunar New Year, Valentine's Day, St. Patrick's Day, Easter,
 April Fools, Cinco de Mayo, Europe Day, Children's Day, Fourth of July,
-International Chess Day, Obon, 9/11 Memorial, Halloween, St. Nicholas,
-Christmas Eve and Christmas) — and can be turned off or previewed in
+Obon, 9/11 Memorial, Halloween, St. Nicholas, Christmas Eve and
+Christmas) — and can be turned off or previewed in
 Settings → Appearance (`?season=<name>` also previews via URL). Ctrl+C
 copies highlighted text; a chime + OS notification fires when a response
 finishes (Settings → "Sound when a response finishes").

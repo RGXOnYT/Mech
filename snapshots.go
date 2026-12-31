@@ -239,7 +239,7 @@ func mutatingToolPaths(call ToolCall) []string {
 	case "multi_edit":
 		var out []string
 		for _, e := range call.Objects("edits") {
-			if p := objectString(e, "path"); p != "" {
+			if p := strings.TrimSpace(objectString(e, "path")); p != "" {
 				out = append(out, p)
 			}
 		}

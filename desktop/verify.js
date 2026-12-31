@@ -679,7 +679,6 @@ async function main() {
     : (mon === 5 && day === 9) ? 'europeday'
     : (mon === 6 && day === 1) ? 'childrensday'
     : (mon === 7 && day === 4) ? 'july4'
-    : (mon === 7 && day === 20) ? 'chessday'
     : (mon === 8 && day >= 13 && day <= 16) ? 'obon'
     : (mon === 9 && day === 11) ? 'memorial911'
     : (mon === 10 && day === 31) ? 'halloween'

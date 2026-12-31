@@ -20,10 +20,10 @@ redefines them under `html[data-theme="light"]`.
 
 ## Seasonal theming
 
-`html[data-season]` carries one of twenty-two themes: `winter`,
+`html[data-season]` carries one of twenty-one themes: `winter`,
 `spring`, `summer`, `autumn`, `newyear`, `orthodoxxmas`, `lunarnewyear`,
 `valentines`, `stpatrick`, `aprilfools`, `easter`, `cincodemayo`,
-`europeday`, `childrensday`, `july4`, `chessday`, `obon`, `memorial911`,
+`europeday`, `childrensday`, `july4`, `obon`, `memorial911`,
 `halloween`, `stnicholas`, `christmaseve` and `christmas`. `seasonForDate`
 in `app.js` picks the theme in calendar order (Christmas Eve Dec 24,
 Christmas Dec 25–27, New Year Dec 31 & Jan 1, Orthodox Christmas Jan 7,

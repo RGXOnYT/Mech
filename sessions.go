@@ -191,12 +191,30 @@ func (a *App) ResumeSaved(id string) []Command {
 	return nil
 }
 
-// workbenchState is what was open, in tab order. It is separate from the
-// saved transcripts so reopening a window does not depend on which
-// conversations happen to sort first by update time.
+// workbenchTab is the state of one open tab. It deliberately excludes the
+// transcript (those live in sessions.json and can be large); keeping the tab's
+// own identity here means even a fresh, renamed or draft-only tab survives a
+// restart, instead of vanishing because SaveSessions had nothing to persist.
+type workbenchTab struct {
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Goal        string       `json:"goal,omitempty"`
+	Mode        Mode         `json:"mode"`
+	Skill       string       `json:"skill,omitempty"`
+	Workspace   string       `json:"workspace"`
+	Style       string       `json:"style,omitempty"`
+	Rules       string       `json:"rules,omitempty"`
+	Autonomy    string       `json:"autonomy,omitempty"`
+	Budget      int          `json:"budget,omitempty"`
+	Draft       string       `json:"draft,omitempty"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+}
+
+// workbenchState is what was open, in tab order. Open stays for older files.
 type workbenchState struct {
-	Open   []string `json:"open"`
-	Active string   `json:"active"`
+	Open   []string       `json:"open,omitempty"`
+	Tabs   []workbenchTab `json:"tabs"`
+	Active string         `json:"active"`
 }
 
 // workbenchPath is next to sessions.json.
@@ -215,11 +233,30 @@ func SaveWorkbench(mgr *SessionManager) error {
 	if mgr == nil {
 		return nil
 	}
-	state := workbenchState{Open: make([]string, 0, len(mgr.Tabs)), Active: mgr.Active}
+	state := workbenchState{
+		Open:   make([]string, 0, len(mgr.Tabs)),
+		Tabs:   make([]workbenchTab, 0, len(mgr.Tabs)),
+		Active: mgr.Active,
+	}
 	for _, s := range mgr.Tabs {
-		if s != nil && s.ID != "" {
-			state.Open = append(state.Open, s.ID)
+		if s == nil || s.ID == "" {
+			continue
 		}
+		state.Open = append(state.Open, s.ID)
+		state.Tabs = append(state.Tabs, workbenchTab{
+			ID:          s.ID,
+			Title:       s.Title,
+			Goal:        s.Goal,
+			Mode:        s.Mode,
+			Skill:       s.Skill,
+			Workspace:   s.Workspace,
+			Style:       s.Style,
+			Rules:       s.Rules,
+			Autonomy:    s.Autonomy,
+			Budget:      s.Budget,
+			Draft:       s.Draft,
+			Attachments: s.Attachments,
+		})
 	}
 	body, err := json.Marshal(state)
 	if err != nil {
@@ -248,21 +285,42 @@ func loadWorkbench() workbenchState {
 // when the app last saved. It returns how many tabs came back.
 func (a *App) RestoreWorkbench() int {
 	wb := loadWorkbench()
-	if len(wb.Open) == 0 {
+	if len(wb.Tabs) == 0 && len(wb.Open) == 0 {
 		return 0
 	}
-	saved := LoadSessions()
-	if len(saved) == 0 {
-		return 0
-	}
-	byID := make(map[string]savedSession, len(saved))
-	for _, sv := range saved {
+	byID := make(map[string]savedSession)
+	for _, sv := range LoadSessions() {
 		byID[sv.ID] = sv
 	}
-	tabs := make([]*Session, 0, len(wb.Open))
-	for _, id := range wb.Open {
-		if sv, ok := byID[id]; ok {
+	var tabs []*Session
+	if len(wb.Tabs) > 0 {
+		for _, wt := range wb.Tabs {
+			sv, ok := byID[wt.ID]
+			if !ok {
+				sv = savedSession{ID: wt.ID}
+			}
+			// The workbench is the open tab's live state; sessions.json only
+			// contributes the transcript that was saved alongside it.
+			sv.Title = wt.Title
+			sv.Goal = wt.Goal
+			sv.Mode = wt.Mode
+			sv.Skill = wt.Skill
+			sv.Workspace = wt.Workspace
+			sv.Style = wt.Style
+			sv.Rules = wt.Rules
+			sv.Autonomy = wt.Autonomy
+			sv.Budget = wt.Budget
+			sv.Draft = wt.Draft
+			sv.Attachments = wt.Attachments
 			tabs = append(tabs, sessionFromSaved(sv))
+		}
+	} else {
+		// Legacy workbench: only IDs, so only sessions that also exist in
+		// sessions.json can be rebuilt.
+		for _, id := range wb.Open {
+			if sv, ok := byID[id]; ok {
+				tabs = append(tabs, sessionFromSaved(sv))
+			}
 		}
 	}
 	if len(tabs) == 0 {

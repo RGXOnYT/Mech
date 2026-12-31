@@ -175,8 +175,10 @@
 
       <section class="side__sec side__sec--last">
         <div class="side__h"><span>WORKSPACE</span></div>
-        <p class="sandbox" id="iSandbox">—</p>
-        <p class="side__note">Reads and writes resolve under this root only. Absolute, UNC, <code>..</code> and device paths are refused before joining.</p>
+        <input class="sandbox" id="iSandbox" type="text" spellcheck="false" autocomplete="off"
+          placeholder="Type a folder path and press Enter" aria-label="Workspace path"
+          title="Type a workspace path and press Enter to switch folders">
+        <p class="side__note">Type a path and press <code>Enter</code> to switch. Reads and writes resolve under this root only.</p>
         <div class="utilrow">
           <button class="icon-btn music" id="btnMusic" type="button" title="Background music — click to mute, right-click for volume (Ctrl+M)" aria-label="Background music" aria-pressed="true">
             <span class="mglyph" aria-hidden="true">♪</span>
@@ -509,7 +511,6 @@
             <option value="europeday">Europe Day (May 9)</option>
             <option value="childrensday">Children's Day (Jun 1)</option>
             <option value="july4">Fourth of July</option>
-            <option value="chessday">International Chess Day (Jul 20)</option>
             <option value="summer">Summer</option>
             <option value="obon">Obon Festival (Aug 13-16)</option>
             <option value="memorial911">9/11 Memorial (Sep 11)</option>
@@ -578,6 +579,18 @@
           <label class="set-label" for="setMuffle">Go underwater under overlays and when the window loses focus</label>
           <input type="checkbox" id="setMuffle" class="switch">
         </div>
+        <div class="set-row set-row--actions">
+          <span class="set-note" id="musicDirNote">Your own tracks live in %LOCALAPPDATA%\mech\music</span>
+          <span class="set-inline">
+            <button class="btn btn--small" id="musicOpenFolder" type="button">Open folder</button>
+          </span>
+        </div>
+        <div class="music-lib" id="musicLib" role="list" aria-label="Music tracks"></div>
+        <div class="music-import">
+          <input class="keyinput" id="musicImportUrl" placeholder="Paste a link: YouTube, TikTok, or a direct .mp3/.m4a/.ogg/.wav/.flac" spellcheck="false" aria-label="Import a track from a link">
+          <button class="btn btn--small" id="musicImportBtn" type="button">Import</button>
+        </div>
+        <p class="set-note music-note" id="musicImportNote"></p>
       </section>
 
       <section class="set-sec">
@@ -728,8 +741,8 @@
   <div class="drawer__body" id="drawerBody"></div>
 </aside>
 
-<!-- ── background music: loops under everything, muted from the sidebar ── -->
-<audio id="bgm" src="ZOOMIN_AT_MACH_5.mp3" loop preload="auto" aria-hidden="true"></audio>
+<!-- ── background music: one element, a playlist of tracks, muted from the sidebar ── -->
+<audio id="bgm" src="ZOOMIN_AT_MACH_5.mp3" preload="auto" aria-hidden="true"></audio>
 
 <script src="app.js"></script>
 </body>

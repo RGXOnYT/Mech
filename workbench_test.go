@@ -56,6 +56,41 @@ func TestWorkbenchRestoresOpenTabsInOrder(t *testing.T) {
 	}
 }
 
+// A fresh or renamed tab with no transcript must still come back: the
+// workbench stores open tabs themselves, not just pointers into sessions.json.
+func TestWorkbenchRestoresEmptyAndRenamedTabs(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+
+	a := NewApp(NewFakeRuntime(), nil, "proj")
+	a.NewSession()
+	second := a.Manager().ActiveSession()
+	a.RenameSession(second.ID, "Investigate audio")
+	second.Draft = "untyped note"
+	a.NewSession()
+	third := a.Manager().ActiveSession()
+	third.Title = "Blank tab"
+	a.SelectSession(second.ID)
+	if err := SaveWorkbench(a.Manager()); err != nil {
+		t.Fatal(err)
+	}
+
+	b := NewApp(NewFakeRuntime(), nil, "proj")
+	if got := b.RestoreWorkbench(); got != 3 {
+		t.Fatalf("restored %d tabs, want 3", got)
+	}
+	m := b.Manager()
+	if len(m.Tabs) != 3 || m.Active != second.ID {
+		t.Fatalf("tabs = %+v, active = %q", m.Tabs, m.Active)
+	}
+	got := m.Session(second.ID)
+	if got == nil || got.Title != "Investigate audio" || got.Draft != "untyped note" {
+		t.Fatalf("empty draft tab lost: %+v", got)
+	}
+	if m.Session(third.ID) == nil || m.Session(third.ID).Title != "Blank tab" {
+		t.Fatalf("blank renamed tab lost: %+v", m.Session(third.ID))
+	}
+}
+
 func TestWorkbenchIgnoresUnknownIDs(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("LOCALAPPDATA", dir)

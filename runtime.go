@@ -26,9 +26,10 @@ func LoadAllKeys() map[ProviderID]string {
 	return out
 }
 
-// MaxToolRounds caps tool round-trips per run. Without it a model that keeps
-// calling tools loops forever and burns the operator's quota.
-const MaxToolRounds = 8
+// MaxToolRounds caps tool round-trips per run. Real project work routinely
+// takes 15-30 tool calls (explore, edit several files, run checks, repair);
+// the progress guard in guard.go stops repetitive loops well before this cap.
+const MaxToolRounds = 32
 
 // Approval decision sent down an approval channel.
 type approval int

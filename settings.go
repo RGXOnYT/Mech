@@ -53,7 +53,7 @@ type Settings struct {
 	// has to reach the file. SeasonOverride picks the theme by hand for a
 	// preview; "auto" follows the date in the front end.
 	SeasonalThemes bool   `json:"seasonalThemes"`
-	SeasonOverride string `json:"seasonOverride,omitempty"` // auto | winter | spring | summer | autumn | newyear | orthodoxxmas | lunarnewyear | valentines | stpatrick | aprilfools | easter | cincodemayo | europeday | childrensday | july4 | chessday | obon | memorial911 | halloween | stnicholas | christmaseve | christmas
+	SeasonOverride string `json:"seasonOverride,omitempty"` // auto | winter | spring | summer | autumn | newyear | orthodoxxmas | lunarnewyear | valentines | stpatrick | aprilfools | easter | cincodemayo | europeday | childrensday | july4 | obon | memorial911 | halloween | stnicholas | christmaseve | christmas
 
 	// Music.
 	MusicEnabled bool `json:"musicEnabled"`
@@ -172,7 +172,7 @@ func (s Settings) normalized() Settings {
 	case "auto", "winter", "spring", "summer", "autumn",
 		"newyear", "orthodoxxmas", "lunarnewyear", "valentines", "stpatrick",
 		"aprilfools", "easter", "cincodemayo", "europeday", "childrensday",
-		"july4", "chessday", "obon", "memorial911", "halloween",
+		"july4", "obon", "memorial911", "halloween",
 		"stnicholas", "christmaseve", "christmas":
 	default:
 		s.SeasonOverride = "auto"

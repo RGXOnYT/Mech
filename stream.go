@@ -44,6 +44,10 @@ type streamAccum struct {
 	tools     map[int]*streamToolAccum
 	chunks    int
 	errText   string
+	// sawFinish records an OpenAI finish_reason chunk. Some compatible
+	// gateways end the stream after it without sending `data: [DONE]`; the
+	// reply is complete either way.
+	sawFinish bool
 
 	// DSML tool-call markup can arrive as ordinary content deltas, split
 	// across chunk boundaries. pending holds the tail that might still be
@@ -64,8 +68,9 @@ func (a *streamAccum) feed(payload string, onDelta, onReasoning func(string)) {
 			Message string `json:"message"`
 		} `json:"error"`
 		Choices []struct {
-			Delta struct {
-				Content          string          `json:"content"`
+			FinishReason string `json:"finish_reason"`
+			Delta        struct {
+				Content          json.RawMessage `json:"content"`
 				ReasoningContent json.RawMessage `json:"reasoning_content"`
 				Reasoning        json.RawMessage `json:"reasoning"`
 				Thinking         json.RawMessage `json:"thinking"`
@@ -73,8 +78,8 @@ func (a *streamAccum) feed(payload string, onDelta, onReasoning func(string)) {
 					Index    *int   `json:"index"`
 					ID       string `json:"id"`
 					Function struct {
-						Name      string `json:"name"`
-						Arguments string `json:"arguments"`
+						Name      json.RawMessage `json:"name"`
+						Arguments json.RawMessage `json:"arguments"`
 					} `json:"function"`
 				} `json:"tool_calls"`
 			} `json:"delta"`
@@ -89,9 +94,12 @@ func (a *streamAccum) feed(payload string, onDelta, onReasoning func(string)) {
 	}
 	a.chunks++
 	for _, ch := range chunk.Choices {
+		if ch.FinishReason != "" {
+			a.sawFinish = true
+		}
 		a.reason(reasoningOf(ch.Delta.ReasoningContent, ch.Delta.Reasoning, ch.Delta.Thinking), onReasoning)
-		if ch.Delta.Content != "" {
-			a.consume(ch.Delta.Content, onDelta)
+		if content := openAIContentText(ch.Delta.Content); content != "" {
+			a.consume(content, onDelta)
 		}
 		for i, tc := range ch.Delta.ToolCalls {
 			idx := i
@@ -103,15 +111,75 @@ func (a *streamAccum) feed(payload string, onDelta, onReasoning func(string)) {
 				acc = &streamToolAccum{}
 				a.tools[idx] = acc
 			}
-			if tc.ID != "" {
-				acc.id = tc.ID
+			if id := strings.TrimSpace(tc.ID); id != "" {
+				acc.id = id
 			}
-			if tc.Function.Name != "" {
-				acc.name = tc.Function.Name
+			if name := rawStringFragment(tc.Function.Name); name != "" {
+				acc.name = mergeNameFragment(acc.name, name)
 			}
-			acc.args.WriteString(tc.Function.Arguments)
+			if frag := rawArgFragment(tc.Function.Arguments); frag != "" {
+				// Some gateways repeat the complete argument object on every
+				// chunk instead of streaming slices. If what we have is
+				// already a complete JSON object and another object starts,
+				// keep the newer complete one instead of concatenating two.
+				cur := strings.TrimSpace(acc.args.String())
+				next := strings.TrimSpace(frag)
+				if cur != "" && json.Valid([]byte(cur)) && strings.HasPrefix(cur, "{") && strings.HasPrefix(next, "{") {
+					acc.args.Reset()
+					acc.args.WriteString(frag)
+				} else {
+					acc.args.WriteString(frag)
+				}
+			}
 		}
 	}
+}
+
+// mergeNameFragment combines a streamed function name. Spec-compliant
+// providers send the whole name once; some send it in slices, and some repeat
+// the whole name on every chunk. All three end up with one clean name.
+func mergeNameFragment(have, next string) string {
+	if have == "" {
+		return next
+	}
+	if next == have || strings.HasPrefix(next, have) {
+		return next
+	}
+	if strings.HasPrefix(have, next) {
+		return have
+	}
+	return have + next
+}
+
+// rawStringFragment reads a string field that may arrive as a JSON string or
+// (rarely) as a bare value.
+func rawStringFragment(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return str
+	}
+	return ""
+}
+
+// rawArgFragment reads a tool-call arguments fragment. Normally it is a JSON
+// string containing a slice of JSON; a gateway may instead send the argument
+// object directly, in which case its JSON text is kept as the fragment.
+func rawArgFragment(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	if s[0] == '"' {
+		var str string
+		if json.Unmarshal(raw, &str) == nil {
+			return str
+		}
+	}
+	return s
 }
 
 // consume accepts one content fragment, forwards the visible part to onDelta
@@ -223,16 +291,14 @@ func (a *streamAccum) calls() []ToolCall {
 		if acc.name == "" {
 			continue
 		}
-		var args map[string]any
-		if s := acc.args.String(); s != "" {
-			_ = json.Unmarshal([]byte(s), &args)
-		}
+		args := parseToolArguments(acc.args.String())
 		calls = append(calls, ToolCall{ID: acc.id, Name: acc.name, Arguments: args})
 	}
-	return append(calls, a.dsmlCalls...)
+	calls = normalizeToolCalls(calls)
+	return append(calls, normalizeToolCalls(a.dsmlCalls)...)
 }
 
-func (a *streamAccum) done() bool         { return false } // [DONE] is handled by postStream
+func (a *streamAccum) done() bool         { return a.sawFinish } // [DONE] is handled by postStream
 func (a *streamAccum) chunkCount() int    { return a.chunks }
 func (a *streamAccum) errMessage() string { return a.errText }
 func (a *streamAccum) result() (string, string, []ToolCall) {
@@ -365,7 +431,7 @@ func (a *anthropicStream) calls() []ToolCall {
 		b := a.blocks[i]
 		var args map[string]any
 		if b.hasArgs {
-			_ = json.Unmarshal([]byte(b.args.String()), &args)
+			args = parseToolArguments(b.args.String())
 		} else if len(b.input) > 0 {
 			args = b.input
 		}
@@ -377,7 +443,8 @@ func (a *anthropicStream) calls() []ToolCall {
 		}
 		calls = append(calls, ToolCall{ID: id, Name: b.name, Arguments: args})
 	}
-	return append(calls, a.dsmlCalls...)
+	calls = normalizeToolCalls(calls)
+	return append(calls, normalizeToolCalls(a.dsmlCalls)...)
 }
 
 func (a *anthropicStream) result() (string, string, []ToolCall) {
@@ -455,7 +522,7 @@ func (a *geminiStream) feed(payload string, onDelta, onReasoning func(string)) {
 func (a *geminiStream) done() bool { return true }
 
 func (a *geminiStream) calls() []ToolCall {
-	return append(a.callsList, a.dsmlCalls...)
+	return normalizeToolCalls(append(a.callsList, a.dsmlCalls...))
 }
 
 func (a *geminiStream) result() (string, string, []ToolCall) {

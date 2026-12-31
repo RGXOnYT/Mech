@@ -72,7 +72,7 @@ func TestSeasonalThemesDefaultOnAndStayOff(t *testing.T) {
 		"auto", "winter", "spring", "summer", "autumn",
 		"newyear", "orthodoxxmas", "lunarnewyear", "valentines", "stpatrick",
 		"aprilfools", "easter", "cincodemayo", "europeday", "childrensday",
-		"july4", "chessday", "obon", "memorial911", "halloween",
+		"july4", "obon", "memorial911", "halloween",
 		"stnicholas", "christmaseve", "christmas",
 	} {
 		if got := (Settings{Version: settingsVersion, SeasonOverride: season}).Clamp(); got.SeasonOverride != season {

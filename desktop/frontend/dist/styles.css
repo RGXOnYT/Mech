@@ -41,6 +41,9 @@
   --line-2: rgba(255, 255, 255, .09);
   --line-3: rgba(255, 255, 255, .14);
   --line-4: rgba(255, 255, 255, .22);
+  /* The generic hairline used by settings panels, skill rows and inputs.
+     It was referenced but never defined, so those borders vanished. */
+  --hair: var(--line-2);
 
   --accent:      #22d3ee;
   --accent-hi:   #7cebfa;
@@ -192,7 +195,8 @@ code {
 
 .app {
   position: relative;
-  z-index: 1;
+  /* No z-index/stacking context here: scrim and overlays are body-level
+     siblings, and the titlebar's window controls must sit above them. */
   /* The window is the app. There is no page margin and no floating frame:
      the frameless window's own edge is the glass edge. */
   width: 100%;
@@ -255,12 +259,17 @@ code {
   pointer-events: none;
   opacity: .70;
 }
-.app > .titlebar,
 .app > .tabbar,
 .app > .work,
 .app > .statusbar {
   position: relative;
   z-index: 1;
+}
+/* The titlebar (and its min/max/close lights) stays above the scrim (40)
+   and overlays (50): a dialog must never bury the window controls. */
+.app > .titlebar {
+  position: relative;
+  z-index: 60;
 }
 
 /* ── Titlebar ───────────────────────────────────────────────────────────── */
@@ -741,6 +750,9 @@ code {
 .toollog__ms { color: var(--mute); font-variant-numeric: tabular-nums; }
 
 .sandbox {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
   margin: 0;
   font-family: var(--mono);
   font-size: var(--fs-4);
@@ -751,7 +763,12 @@ code {
   border-radius: var(--r-2);
   padding: 6px var(--sp-2);
   word-break: break-all;
+  outline: none;
+  transition: none !important;
 }
+.sandbox:hover { border-color: var(--line-2); color: var(--fog); }
+.sandbox:focus { border-color: var(--accent-edge); color: var(--fog); box-shadow: 0 0 0 2px var(--accent-wash); }
+.sandbox::placeholder { color: var(--mute); }
 .side__note {
   margin: var(--sp-2) 0 0;
   font-size: var(--fs-3);
@@ -2911,17 +2928,6 @@ html[data-season="july4"] .titlebar::after {
   background-size: 54px 5px; background-repeat: repeat-x; opacity: .8;
 }
 
-html[data-season="chessday"] { --void: #140d08; --panel-bg: rgba(20, 13, 9, .92); }
-html[data-season="chessday"] body {
-  background:
-    radial-gradient(880px 620px at 16% 6%, rgba(212, 163, 115, .14), transparent 62%),
-    radial-gradient(760px 560px at 86% 96%, rgba(180, 83, 9, .10), transparent 64%),
-    var(--void);
-}
-html[data-season="chessday"] .main {
-  background: radial-gradient(120% 80% at 50% 0%, rgba(16, 10, 6, .36), rgba(9, 6, 3, .64) 100%);
-}
-
 html[data-season="obon"] { --void: #090b22; --panel-bg: rgba(10, 12, 32, .92); }
 html[data-season="obon"] body {
   background:
@@ -3423,6 +3429,75 @@ input[type="range"] { accent-color: var(--accent); width: 150px; max-width: 46vw
 html[data-theme="light"] .volpop { background: rgba(255, 255, 255, .96); }
 html[data-theme="light"] .set-sec { background: rgba(16, 24, 32, .025); }
 
+/* The music library under Settings -> Music: the playlist, then the importer. */
+.music-lib {
+  display: grid;
+  gap: 4px;
+  margin: var(--sp-2) 0;
+  max-height: 176px;
+  overflow-y: auto;
+}
+.music-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 6px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  min-width: 0;
+}
+.music-row:hover { border-color: var(--accent-edge); }
+.music-row:focus-within { border-color: var(--accent-edge); }
+.music-row--on { border-color: var(--accent-edge); background: var(--accent-wash); }
+.music-row__play {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.music-row__play:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: 2px; }
+.music-row__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-3);
+  color: var(--slate);
+}
+.music-row--on .music-row__name { color: var(--accent-hi); }
+.music-row__meta {
+  font-family: var(--mono);
+  font-size: var(--fs-4);
+  color: var(--mute);
+  white-space: nowrap;
+}
+.music-row__del {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: var(--mute);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: var(--fs-3);
+  line-height: 1;
+}
+.music-row__del:hover { color: var(--danger); }
+.music-import { display: flex; gap: var(--sp-2); align-items: center; }
+.music-import .keyinput { flex: 1; max-width: none; }
+.music-note { margin-top: var(--sp-2); overflow-wrap: anywhere; }
+.music-note--err { color: var(--danger); }
+.music-note--busy { color: var(--accent); }
+
 /* ── QoL: copy, favourites, sessions, new output ───────────────────────── */
 
 .copy-btn {
@@ -3727,4 +3802,17 @@ html[data-theme="light"] .row--system .copy-btn { opacity: .65; }
 .speed-stats b { font-family: var(--mono); font-size: 17px; color: var(--accent-hi); white-space: nowrap; }
 .speed-go { display: block; margin: 12px auto 2px; padding: 10px 46px; border-radius: 999px; font-weight: 700; }
 .speed-go:disabled { opacity: .55; cursor: default; }
+
+/* Instant hover feedback. A 150ms :hover transition can be restarted by the
+   250ms poll or a WebView2 repaint, which reads as buttons flickering between
+   hovered and not hovered even while the pointer is stationary. Paint-only,
+   instant state changes never oscillate. */
+button, .session, .pick-item, .music-row, .scene, .kv-link, .question-opt,
+.policy-row, .policy-mode, .tool-line, .reasoning-line, .htab, .tabbar__add,
+.tabmenu .menu-row, .hitlist li, .cmdlist li, .skill-list--picker li,
+.skill-group__head, .saved-del, .jump-latest, .older-toggle, .copy-btn,
+.composer__mode, .composer__attach, .composer__expand, .send, .path,
+.ro__btn, .mini, .icon-btn, .btn, .seg button, .live, .fav-star {
+  transition: none !important;
+}
 

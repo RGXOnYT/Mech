@@ -349,6 +349,24 @@ func applyEdit(body, oldText, newText string, replaceAll bool) (string, int, err
 		updated = toCRLF(newText)
 		count = strings.Count(body, old)
 	}
+	// A model often copies old_text straight from read_file, line-number
+	// prefixes included. When the exact text is absent, retry after removing
+	// the "  12| " prefixes (and do the same for new_text if it carries them).
+	if count == 0 {
+		if stripped, ok := stripReadLineNumbers(oldText); ok {
+			old = stripped
+			updated = newText
+			if s, okNew := stripReadLineNumbers(newText); okNew {
+				updated = s
+			}
+			count = strings.Count(body, old)
+			if count == 0 && strings.Contains(body, "\r\n") {
+				old = toCRLF(old)
+				updated = toCRLF(updated)
+				count = strings.Count(body, old)
+			}
+		}
+	}
 	switch {
 	case count == 0:
 		return "", 0, errors.New("old_text was not found in the file")
@@ -360,6 +378,56 @@ func applyEdit(body, oldText, newText string, replaceAll bool) (string, int, err
 		n = -1
 	}
 	return strings.Replace(body, old, updated, n), count, nil
+}
+
+// stripReadLineNumbers removes the "  12| " prefixes that read_file adds when
+// every non-empty line carries one, matching the read_file format "%4d| ".
+// The second result reports whether the text was numbered.
+func stripReadLineNumbers(s string) (string, bool) {
+	if s == "" {
+		return s, false
+	}
+	lines := strings.Split(s, "\n")
+	numbered := 0
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		trimmed := strings.TrimSuffix(line, "\r")
+		raw := trimmed
+		// Tolerate a little extra leading padding: read_file emits %4d| .
+		body, ok := cutLineNumberPrefix(raw)
+		if !ok {
+			if strings.TrimSpace(raw) == "" {
+				out[i] = trimmed
+				continue
+			}
+			return s, false
+		}
+		numbered++
+		out[i] = body
+	}
+	if numbered == 0 {
+		return s, false
+	}
+	return strings.Join(out, "\n"), true
+}
+
+func cutLineNumberPrefix(line string) (string, bool) {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	start := i
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	if i == start || i >= len(line) || line[i] != '|' {
+		return "", false
+	}
+	i++
+	if i < len(line) && line[i] == ' ' {
+		i++
+	}
+	return line[i:], true
 }
 
 // toCRLF normalizes text to CRLF line endings.
@@ -833,7 +901,9 @@ func splitLines(text string) []string {
 // canonical resolves symlinks (including a missing-path error, which callers
 // use as "does not exist yet") and strips the Windows \\?\ prefix Go adds.
 func canonical(path string) (string, error) {
-	s, err := filepath.EvalSymlinks(path)
+	// Windows APIs inside EvalSymlinks reject forward slashes in some forms;
+	// Clean/FromSlash normalises pasted paths before resolving symlinks.
+	s, err := filepath.EvalSymlinks(filepath.FromSlash(filepath.Clean(path)))
 	if err != nil {
 		return "", err
 	}

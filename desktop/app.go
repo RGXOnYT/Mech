@@ -320,6 +320,8 @@ func (a *App) api() http.Handler {
 			writeJSON(w, map[string]string{"path": dir})
 		})
 	})
+	// The music library and its import pipeline live in music.go.
+	a.mountMusic(mux)
 	return mux
 }
 

@@ -920,6 +920,7 @@ func (a *App) RenameSession(id, title string) {
 		title = string(r[:60]) + "…"
 	}
 	s.Title = title
+	_ = SaveWorkbench(a.mgr)
 }
 
 // Stop cancels the run in the active session.

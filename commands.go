@@ -86,6 +86,7 @@ func (a *App) submit() []Command {
 	// a workspace full of "New session" tabs is still readable.
 	if s.Title == "Welcome" || s.Title == "New session" {
 		s.Title = shortTitle(display)
+		_ = SaveWorkbench(a.mgr)
 	}
 	mode := s.Mode
 	return []Command{{Kind: EffectStartRun, Session: s.ID, Prompt: a.promptWithGoal(s, display+extra), Mode: mode, History: history, Images: images}}
@@ -109,6 +110,9 @@ func (a *App) promptWithGoal(s *Session, line string) string {
 	}
 	if rules != "" {
 		b.WriteString("Project rules:\n" + rules + "\n\n")
+	}
+	if ctx := ProjectContext(a.workspace); ctx != "" {
+		b.WriteString("Project context:\n" + ctx + "\n\n")
 	}
 	if mem := strings.TrimSpace(LoadMemory()); mem != "" {
 		b.WriteString("Long-term memory:\n" + truncateRunes(mem, 8000) + "\n\n")

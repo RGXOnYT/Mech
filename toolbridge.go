@@ -282,6 +282,7 @@ func searchSummary(format string, call ToolCall) string {
 
 // ExecuteTool runs one model-requested call against the workspace.
 func ExecuteTool(ws *Workspace, call ToolCall) ToolOutcome {
+	call = normalizeToolCall(call)
 	if !ToolAllowed(call.Name) {
 		return ToolOutcome{
 			Success: false,
@@ -338,7 +339,7 @@ func ExecuteTool(ws *Workspace, call ToolCall) ToolOutcome {
 		specs := make([]EditSpec, 0, len(edits))
 		for _, e := range edits {
 			specs = append(specs, EditSpec{
-				Path:       objectString(e, "path"),
+				Path:       strings.TrimSpace(objectString(e, "path")),
 				OldText:    objectString(e, "old_text"),
 				NewText:    objectString(e, "new_text"),
 				ReplaceAll: objectBool(e, "replace_all"),
